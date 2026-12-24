@@ -192,7 +192,7 @@ project ""
 GH_STUB_CI=pass FAKE_A='echo a > src/a.txt; echo junk > scratch.txt' orch run
 assert_eq "a declared file is pushed" "$(on_branch src/a.txt)" "a"
 assert_eq "  ...a file the task never declared is not" "$(on_branch scratch.txt)" ""
-assert_contains "  ...which the journal says" "$(journal)" '"files":"scratch.txt","fate":"not committed, so not pushed"'
+assert_contains "  ...which the journal says" "$(journal)" '"files":"scratch.txt","fate":"dropped, not committed"'
 
 # --- 9. a plan keeps its branch while its pull request is open; a new plan starts anew ---------
 project "" '[{"id":"a","prompt":"DO_A","deps":[],"files":["src/a.txt"],"category":"general"},

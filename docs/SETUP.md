@@ -265,7 +265,7 @@ myproject/
 │   ├── history/           earlier plans' journals           gitignored
 │   ├── learnings.md       patterns from past runs           gitignored
 │   ├── results/           raw agent output                  gitignored
-│   ├── worktrees/         isolated tasks; push mode's run/  gitignored
+│   ├── worktrees/         run/, pool-N/, solo-N/ checkouts  gitignored
 │   ├── jobs/              background jobs                   gitignored
 │   └── handoffs/          one line per task                 gitignored
 ├── .opencode/skills/      ABSOLUTE symlinks to the skill cards in the clone
@@ -376,13 +376,31 @@ export PATH="$HOME/.nvm/versions/node/v24.22.2/bin:$PATH"
 exec pnpm "$@"
 ```
 
-**Parallel tasks start without your untracked files.** When two or more tasks with
-separate files run at once in a git repo, each gets its own worktree, which holds
-only tracked files. Installed dependencies (`node_modules`, `.venv`), build output and
-`.env` are not there, so a task's `verify` has to install what it needs first, for
-example `pnpm install --frozen-lockfile && pnpm test -- parser`. Worktrees are reused,
-so the next task in the same slot finds them installed. A check that reads `.env`
-will not find one.
+**A run starts without your untracked files.** In a git repo every run builds in
+its own worktree (`.orch/worktrees/run`, a pool slot for parallel tasks, a solo
+slot for `fa run`), which holds only what is committed. Installed dependencies
+(`node_modules`, `.venv`), build output and `.env` are not there. Give the
+checkout what it needs with `setup:` in `.orch/config.yaml`, which runs once per
+worktree and again when the line changes:
+
+```yaml
+setup: pnpm install --frozen-lockfile && ln -sf ../../../.env .env
+```
+
+(`../../..` is the project from any of those worktrees.) Worktrees are reused, so
+the next run finds them installed. `FA_IN_PLACE=1` runs in your directory instead,
+as fa did before - workers then see your uncommitted changes, and write beside
+them.
+
+**A run lands, or says why it did not.** At the end the run's branch is taken
+into the branch you had checked out when it started: a fast-forward, or a merge
+commit `fa: land <branch>` under your git identity when your branch moved and
+`git merge-tree` says the two merge cleanly. git itself refuses to write over an
+uncommitted change of yours, and fa does not try when you switched branch, a
+merge or rebase is in progress, or the project check failed. Then the work stays
+on `fa/<time>` - `fa status` says why, `git merge fa/<time>` takes it - and
+`fa resume` continues that branch. A new plan says if the last one's work never
+landed.
 
 **Push mode needs git itself to reach the remote.** fa pushes with plain `git push`,
 with prompts turned off, and `gh auth login` alone does not let git push over HTTPS.

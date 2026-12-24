@@ -8,7 +8,7 @@
 
 **Complete, working, and proven on a real project.** Published (public) at
 `github.com/rcsoftinc/free-agents-free-models`. Full suite green:
-**1415 assertions, 51 suites, offline** - and CI runs it on every push to master and
+**1509 assertions, 52 suites, offline** - and CI runs it on every push to master and
 every pull request (GitHub Actions, Ubuntu 24.04 + 26.04).
 
 **It has built real software unattended.** All independently verified against what
@@ -2239,3 +2239,56 @@ states narrowed, `since` refreshed on a repeat, `since` never set, the breaker's
 `since` dropped, news repeating itself, `lane back` silenced, metered counted as
 free, the no-free warning dropped, the died-job clock reverted, the trouble
 filter emptied, a gone wallet's date reset, gone never expiring.
+
+## Feature: a run builds in its own copy, and lands (2026-12-24)
+
+Outside push mode a run worked in the directory the coordinator was in:
+workers wrote beside its uncommitted changes, saw them, and pool merges
+committed onto its branch while it was on it. So the coordinator could not
+keep working while a job ran - the point of detaching one - and what a worker
+saw depended on what happened to be uncommitted.
+
+- **run_setup** (was push_setup, now for every mode): in a git project with a
+  commit, at the top of its repository, and without `FA_IN_PLACE=1`, a run
+  builds on `fa/<time>` in `.orch/worktrees/run` from HEAD. The worktree is
+  reused - reset, cleaned (`-fd` with a setup), a new branch - and its setup
+  runs once per setup line (`.run.setup` marker). `PUSH_BRANCH/BASE/FROM` are
+  `RUN_*`; the branch event records its mode. Otherwise: in place, said.
+- **land_run** at the end (not push mode): fast-forward when the base has not
+  moved; else `git merge-tree --write-tree` first and a `--no-ff` merge
+  `fa: land <branch>` under the project's identity only when it is clean.
+  Skipped - work left on its branch, journaled `land_skipped`, exit 1, with
+  `git merge <branch>` - when the check failed (or, on a resume that checked
+  nothing, last failed), the base was a detached HEAD, the directory is on
+  another branch, a merge/rebase/cherry-pick is in progress, or git refuses
+  over an uncommitted change. Landed: journaled, the worktree detached, the
+  branch deleted. Under `.land.lock`. A resume continues an unlanded branch; a
+  new plan says the old one never landed.
+- An undeclared change on the run's branch is saved as a patch and **put
+  back** (`revert_paths`), except a file another task of the plan declares.
+- **dirty_note**: the run says how many uncommitted changes you have, that the
+  workers do not see them, and names any a task writes or reads.
+- **read_problems** takes `git:<repo>` (checks `HEAD:path`) and your working
+  copy, to say "in your working directory but not committed". orch.sh checks
+  the run's worktree; `fa dispatch --detach` and `fa plan` check HEAD.
+  `in_place_reason` moved to common.sh for all three.
+- **`fa run`** (no `-w`, no `--dry-run`) goes through `orch.sh solo`: a slot
+  `.orch/worktrees/solo-N` (flock, up to `FA_SOLO_SLOTS`=8) detached at HEAD,
+  run.sh there with stderr tee'd, then everything it changed (but `.orch/`) as
+  one commit `fa: <prompt's first line>` with the worker's Assisted-by, landed
+  the same way, outside any plan's journal. A failed run lands nothing and is
+  kept as `.orch/results/run-<stamp>.patch`.
+- `fa status` says `landed  N commit(s) on <base> (<how>)` or `NOT LANDED`
+  with the reason; push mode's lines are unchanged.
+
+The cost: a worktree has only what git carries. `node_modules`, `.venv` and
+an ignored `.env` must come from `setup:` (`ln -sf ../../../.env .env`), and a
+run's project check needs that setup where it used to find the coordinator's.
+
+`test_land.sh` (85 assertions); test_project_check, test_readonly,
+test_worktree_merge and test_worktree_pool now expect the run's branch.
+Fourteen mutations, each caught: no run setup, no merge-tree gate, a switched
+branch ignored, a failed check ignored, revert never run, no worktree reuse,
+the named-file note gone, the branch never deleted, a failed `fa run` landed,
+`fa run` in place, the uncommitted hint gone, the new-plan note gone,
+`fa dispatch` checking the working copy, another task's file reverted.

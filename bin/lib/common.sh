@@ -240,8 +240,23 @@ project_readonly_globs() { # $1=project dir -> one glob per line
 # a worker it costs a lane and a guess. plan.sh rejects a plan with one, and
 # orch.sh refuses to start a run with one. Prints one problem per line, nothing
 # when every path is fine.
-read_problems() { # $1=tasks.json $2=dir the workers start from
-  local file="$1" dir="$2" id p written
+# Why a run in $1 cannot have its own copy of the project (orch.sh run_setup),
+# or nothing when it can: a worktree needs git, a commit to branch from, and
+# the project at the top of its repository - a worktree is a copy of the whole
+# repository, and every path fa keeps is relative to the project.
+in_place_reason() { # $1=project
+  if [[ "${FA_IN_PLACE:-0}" == 1 ]]; then echo "FA_IN_PLACE=1"; return 0; fi
+  git -C "$1" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
+    || { echo "the project is not a git repository"; return 0; }
+  git -C "$1" rev-parse -q --verify HEAD >/dev/null 2>&1 \
+    || { echo "the repository has no commit yet to branch from"; return 0; }
+  [[ -z "$(git -C "$1" rev-parse --show-prefix 2>/dev/null)" ]] \
+    || { echo "the project is a folder inside a larger repository"; return 0; }
+  return 0
+}
+
+read_problems() { # $1=tasks.json $2=what the workers start from: a dir, or git:<repo> for its last commit $3=your working copy, when that is not it
+  local file="$1" dir="$2" mine="${3:-}" id p written
   jq -r '.tasks[] | select(has("read"))
          | select((.read | type) != "array"
                   or any(.read[]; (type != "string") or (length == 0)))
@@ -253,7 +268,18 @@ read_problems() { # $1=tasks.json $2=dir the workers start from
         printf '%s: read path %s must be relative to the project and inside it\n' "$id" "$p"
         continue ;;
     esac
-    [[ "$written" == 1 || -e "${dir}/${p}" ]] && continue
+    [[ "$written" == 1 ]] && continue
+    if [[ "$dir" == git:* ]]; then
+      git -C "${dir#git:}" cat-file -e "HEAD:${p}" 2>/dev/null && continue
+    elif [[ -e "${dir}/${p}" ]]; then
+      continue
+    fi
+    # A worker starts from the last commit: a file you have not committed is
+    # yours alone, and the most likely reason a path is "not there".
+    if [[ -n "$mine" && -e "${mine}/${p}" ]]; then
+      printf '%s: read path %s is in your working directory but not committed - the workers start from the last commit, so commit it first\n' "$id" "$p"
+      continue
+    fi
     printf '%s: read path %s is not in the project, and no task it depends on writes it\n' "$id" "$p"
   done < <(jq -r '
     def norm: sub("^(\\./)+"; "") | sub("/+$"; "");

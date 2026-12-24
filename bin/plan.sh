@@ -296,7 +296,10 @@ while [[ $try -lt $MAX_TRIES ]]; do
 
   # A worker told to read a file that is not there guesses; the planner gets
   # another try instead.
-  read_defects="$(read_problems "${tmp}.json" "$WORKDIR")"
+  # A run builds in its own copy, from the last commit (orch.sh run_setup).
+  read_from="$WORKDIR"; read_mine=""
+  if [[ -z "$(in_place_reason "$WORKDIR")" ]]; then read_from="git:$WORKDIR"; read_mine="$WORKDIR"; fi
+  read_defects="$(read_problems "${tmp}.json" "$read_from" "$read_mine")"
   if [[ -n "$read_defects" ]]; then
     log "  plan names files to read that will not be there - rejecting:"
     while IFS= read -r l; do printf '    %s\n' "$l"; done <<<"$read_defects" >&2

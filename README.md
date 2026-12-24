@@ -468,6 +468,18 @@ rechecks it; to recheck sooner, run `fa probe --bucket <id>` or ask your
 coordinator to. Details:
 [When a wallet drops out](docs/SETUP.md#when-a-wallet-drops-out).
 
+**A lost lane is said, not just recorded.** Each wallet that needs you - its
+sign-in refused, its allowance spent, nothing answering, a provider setting in
+the way, or a credential discovery no longer finds - is a `LOST` line in
+`fa doctor` and in the refresh log, with the date it went out, what the
+provider said and what to do. A wallet that drops out of discovery is kept as
+*gone* for 14 days (`FA_GONE_DAYS`), so a key you removed on purpose stops
+being mentioned. The coordinator also hears it between sessions: `fa jobs
+--news`, which it runs every turn, says `lane out:` the first time and
+`lane back:` when the lane works again, once each. Doctor counts free and
+metered lanes apart ("6 healthy lane(s) (3 free, 3 metered)") and warns when
+no free lane works, because metered allowances run out.
+
 ### Permissions
 
 You approve work at the task level, through the coordinator, and workers never

@@ -495,7 +495,8 @@ record() { # $1=bucket $2=model $3=agent $4=state $5=ms $6=lane_ms $7=output(opt
                | .ok |= tidy | .fail |= tidy
                | .ms = (((.ms // 0) + ($lane|tonumber)) | round)
                | .at = ($now|tonumber);
-    .buckets[$b].health.last_used = ($now|tonumber)
+    (.buckets[$b].health // {}) as $was
+  | .buckets[$b].health.last_used = ($now|tonumber)
   | .buckets[$b].models |= map(
       if ([.routes[].model_arg] | index($m)) != null then
         # A bucket-level fault (rate limit/billing/auth) is a fact about the
@@ -530,6 +531,7 @@ record() { # $1=bucket $2=model $3=agent $4=state $5=ms $6=lane_ms $7=output(opt
           # person acts on. A success replaces the object and drops it.
           + (if $reason != "" then {reason:$reason} else {} end)
       else . + {last_used:($now|tonumber)} end)
+  | .buckets[$b].health |= with_since($was)
   # Learned per-agent/harness reliability, same shape and same fault-gating
   # as .stats/.cat_stats above (a bucket-level fault says nothing about
   # whether THIS harness is any good, any more than it says so about the

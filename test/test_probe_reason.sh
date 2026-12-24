@@ -67,7 +67,8 @@ assert_contains "says what kind of fault it is" "$out" "a setting at the provide
 assert_contains "repeats the provider's line" "$out" "says: Error: ${OPTIN}"
 assert_contains "and how to recheck once it is on" "$out" "fa probe --bucket b0:fp0"
 out="$(timeout 90 "$REPO/bin/fa" doctor 2>&1)"
-assert_contains "doctor names the wallet that is out, and the kind of fault" "$out" "b0:fp0 is out: a setting at the provider"
+assert_contains "doctor names the wallet that is out, its agent and since when" "$out" "LOST    b0:fp0 (opencode) is out since $(date -u +%Y-%m-%d)"
+assert_contains "and the kind of fault" "$out" "a setting at the provider refuses its free models."
 assert_contains "quotes the provider" "$out" "It says: Error: ${OPTIN}"
 assert_contains "and gives the recheck command" "$out" "fa probe --bucket b0:fp0"
 out="$(DRY_RUN_LIMIT=0 timeout 60 "$REPO/bin/run.sh" --dry-run 2>&1 >/dev/null)"
@@ -109,7 +110,7 @@ assert_eq "every model dead still makes the wallet unresponsive" "$(state b0:fp0
 assert_eq "with the last model's words" "$(reason b0:fp0)" "generic failure: something went wrong"
 assert_contains "lanes -v repeats them" "$("$BK" lanes -v 2>&1)" "says: generic failure: something went wrong"
 assert_contains "doctor too" "$(timeout 90 "$REPO/bin/fa" doctor 2>&1)" \
-  "The last one said: generic failure: something went wrong."
+  "It says: generic failure: something went wrong."
 
 # --- 7. a model that said nothing leaves nothing, and clears an old line -----
 # Straight from 6: the wallet still holds the words above.

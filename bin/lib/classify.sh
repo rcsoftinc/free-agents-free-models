@@ -276,6 +276,10 @@ classify_self_test() {
   # unattributed and every model on it gets walked one by one for nothing).
   _ct 1 "HTTP 401: This authentication method is not supported for this endpoint" \
                                                                 auth_error       || fails=1
+  # real (kilo, every nightly refresh from 2026-11-26): an expired stored
+  # sign-in, on the anonymous gateway lane as well as the keyed one.
+  _ct 1 "Error: Your authentication token is invalid. Please sign in again." \
+                                                                auth_error       || fails=1
   # precedence: generic "please retry" language must not read as a wallet-
   # wide rate limit - it says nothing about whether the wallet's quota is
   # exhausted, only that this one call had a transient upstream hiccup.

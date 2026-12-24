@@ -124,7 +124,14 @@ job_state() { # $1=job dir -> starting | running | done | failed | died
 job_elapsed() { # $1=job dir -> e.g. 4m07s
   local dir="$1" s e
   s="$(cat "$dir/started_at" 2>/dev/null || echo 0)"
-  e="$(cat "$dir/finished_at" 2>/dev/null || now_epoch)"
+  e="$(cat "$dir/finished_at" 2>/dev/null || true)"
+  # A job that died wrote no end, and "now" kept its clock running for as
+  # long as anyone looked - one killed job read 67806 minutes. Its log's last
+  # write is the last moment it is known to have been alive.
+  if [[ -z "$e" && "$(job_state "$dir")" == died ]]; then
+    e="$(stat -c %Y "$dir/log" 2>/dev/null || echo "$s")"
+  fi
+  [[ -n "$e" ]] || e="$(now_epoch)"
   printf '%dm%02ds' $(( (e - s) / 60 )) $(( (e - s) % 60 ))
 }
 
@@ -212,6 +219,54 @@ jobs_news() {
     esac
   done <<<"$(jobs_all)"
   [[ -n "$running" ]] && printf 'running: %s\n' "$running"
+  lanes_news
+  return 0
+}
+
+# The other news a coordinator must pass on: a lane that stopped working, or
+# came back. Lanes are the machine's and change with no job running - a
+# sign-in that expires overnight is found by the 3 a.m. refresh and written to
+# a log nobody reads, which is how two lanes stayed dead for a month. So
+# --news, which the coordinator runs every turn, compares the wallets that
+# need a person (buckets.sh lanes --trouble) with what it last said in this
+# project, and says what changed - each once. A rate limit is not news: it
+# cools down by itself.
+lanes_news() {
+  # What was said is kept per project, in the machine's state and not in the
+  # project, so a project that never ran a job gets nothing written into it.
+  local buckets now_out id line st was
+  local told="${STATE_DIR}/news/$(printf '%s' "$(pwd -P)" | md5sum | cut -c1-16).lanes"
+  buckets="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/buckets.sh"
+  [[ -x "$buckets" ]] || return 0
+  now_out="$("$buckets" lanes --trouble 2>/dev/null || true)"
+  local states; states="$("$buckets" lanes --report 2>/dev/null | awk -F'\t' '{print $1"\t"$5"\t"$3}' || true)"
+  # What is out now, and the state it is out in: a lane that was told as out
+  # for one reason and is now out for another is news again.
+  while IFS=$'\t' read -r id line; do
+    [[ -z "$id" ]] && continue
+    st="$(awk -F'\t' -v k="$id" '$1 == k {print $2; exit}' <<<"$states")"; st="${st:-gone}"
+    was="$(awk -F'\t' -v k="$id" '$1 == k {print $2; exit}' "$told" 2>/dev/null || true)"
+    [[ "$was" == "$st" ]] && continue
+    printf 'lane out: %s\n' "$line"
+  done <<<"$now_out"
+  # Told as out before, and a lane again now. (A first --news has told
+  # nothing yet: under fa's set -e, reading a file that is not there would end
+  # the command before anything was recorded.)
+  if [[ -f "$told" ]]; then
+    while IFS=$'\t' read -r id was; do
+      [[ -z "$id" ]] && continue
+      grep -q "^${id}"$'\t' <<<"$now_out" && continue
+      if [[ "$(awk -F'\t' -v k="$id" '$1 == k {print $3; exit}' <<<"$states")" == 1 ]]; then
+        printf 'lane back: %s works again\n' "$id"
+      fi
+    done < "$told"
+  fi
+  mkdir -p "$(dirname "$told")"
+  while IFS=$'\t' read -r id line; do
+    [[ -z "$id" ]] && continue
+    st="$(awk -F'\t' -v k="$id" '$1 == k {print $2; exit}' <<<"$states")"
+    printf '%s\t%s\n' "$id" "${st:-gone}"
+  done <<<"$now_out" > "${told}.tmp" && mv "${told}.tmp" "$told"
   return 0
 }
 

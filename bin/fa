@@ -303,7 +303,13 @@ case "$cmd" in
     "${HERE}/buckets.sh" show
     echo
     n="$("${HERE}/buckets.sh" lanes 2>/dev/null || echo 0)"
-    echo "[fa] $n healthy lane(s)."
+    report="$("${HERE}/buckets.sh" lanes --report 2>/dev/null || true)"
+    echo "[fa] $n healthy lane(s): $(awk -F'\t' '$3 == 1 && $4 == 0' <<<"$report" | grep -c . || true) free, $(awk -F'\t' '$3 == 1 && $4 == 1' <<<"$report" | grep -c . || true) metered."
+    # The same lines doctor prints: a scheduled refresh has no reader but its
+    # log, and a lane lost overnight must be in it, not only in the registry.
+    while IFS=$'\t' read -r id line; do
+      [[ -n "$id" ]] && echo "[fa] LOST ${line}"
+    done < <("${HERE}/buckets.sh" lanes --trouble 2>/dev/null || true)
     [[ "$n" -lt 2 ]] && echo "[fa] With fewer than 2 lanes, work directly - splitting cannot help."
     # The cron's own run (`fa refresh --scheduled`) leaves the crontab alone:
     # its line is already in place, and a scheduled job rewriting the user's
@@ -536,37 +542,45 @@ case "$cmd" in
     else echo "  FAILED  bash bin/lib/classify.sh --self-test"; rc=1; fi
     echo
     echo "credential registry"
+    # Lanes, free and metered apart: a machine whose free lanes have all died
+    # and that runs on metered allowances alone is not the machine it was, and
+    # "6 healthy" said nothing of the difference.
+    report="$("${HERE}/buckets.sh" lanes --report 2>/dev/null || true)"
+    n_free="$(awk -F'\t' '$3 == 1 && $4 == 0' <<<"$report" | grep -c . || true)"
+    n_met="$(awk -F'\t' '$3 == 1 && $4 == 1' <<<"$report" | grep -c . || true)"
+    split="${n_free} free, ${n_met} metered"
     case "$(registry_status)" in
       missing)
         echo "  MISSING no registry - run: fa bootstrap"; rc=1 ;;
       stale:credentials)
         echo "  STALE   your credentials changed since the registry was built."
-        echo "          a key you added is invisible until: fa refresh"; rc=1 ;;
+        echo "          a key you added is invisible until: fa refresh"
+        printf '          until then: %s lane(s) (%s)\n' "$("${HERE}/buckets.sh" lanes 2>/dev/null || echo 0)" "$split"; rc=1 ;;
       stale:new-agent)
-        echo "  STALE   an agent is installed with no lane yet - run: fa refresh"; rc=1 ;;
+        echo "  STALE   an agent is installed with no lane yet - run: fa refresh"
+        printf '          until then: %s lane(s) (%s)\n' "$("${HERE}/buckets.sh" lanes 2>/dev/null || echo 0)" "$split"; rc=1 ;;
       aged:*)
-        printf '  note    %s lane(s), %s days old - refresh when convenient: fa refresh\n' \
-          "$("${HERE}/buckets.sh" lanes 2>/dev/null || echo 0)" "$(registry_age_days)" ;;
+        printf '  note    %s lane(s) (%s), %s days old - refresh when convenient: fa refresh\n' \
+          "$("${HERE}/buckets.sh" lanes 2>/dev/null || echo 0)" "$split" "$(registry_age_days)" ;;
       *)
         n="$("${HERE}/buckets.sh" lanes 2>/dev/null || echo 0)"
-        printf '  ok      %s healthy lane(s), %s days old, credentials unchanged\n' \
-          "$n" "$(registry_age_days)"
+        printf '  ok      %s healthy lane(s) (%s), %s days old, credentials unchanged\n' \
+          "$n" "$split" "$(registry_age_days)"
         [[ "$n" -lt 1 ]] && { echo "  ERROR: no usable lane - check keys, then: fa refresh"; rc=1; }
         [[ "$n" -eq 1 ]] && echo "  note    only ONE lane: parallel work will not help; direct mode is correct" ;;
     esac
-    # A wallet that is out stays out until a probe answers, with no expiry, so
-    # someone has to hear about it - and hear what the provider said, which is
-    # the line to act on. The coordinator passes these lines on to the user.
-    while IFS=$'\t' read -r id st said; do
-      [[ -n "$id" ]] || continue
-      if [[ "$st" == "opt_in_required" ]]; then
-        printf '  note    %s is out: a setting at the provider refuses its free models. It says: %s\n' "$id" "$said"
-        printf '          turn it on, then recheck: fa probe --bucket %s\n' "$id"
-      else
-        printf '  note    %s is out: no model answered its last probe.%s Recheck: fa probe --bucket %s\n' \
-          "$id" "${said:+ The last one said: ${said}.}" "$id"
-      fi
-    done < <(registry_read '.buckets[] | select(.health.state == "unresponsive" or .health.state == "opt_in_required") | "\(.id)\t\(.health.state)\t\(.health.reason // "")"' 2>/dev/null)
+    # Free models are the point: with none working, every task spends an
+    # allowance that runs out.
+    if [[ "$n_free" -eq 0 && "$n_met" -gt 0 ]]; then
+      printf '  WARN    no free lane works: only metered allowances (%s) can take work, and they run out\n' "$n_met"
+    fi
+    # A wallet that is out stays out until someone acts, and one that drops out
+    # of discovery is simply absent - so both are said here, with the date and
+    # what the provider said, which is the line to act on. The coordinator
+    # passes these lines on to the user; `fa jobs --news` says when one is new.
+    while IFS=$'\t' read -r id line; do
+      [[ -n "$id" ]] && printf '  LOST    %s\n' "$line"
+    done < <("${HERE}/buckets.sh" lanes --trouble 2>/dev/null || true)
     held="$(coordinator_buckets | tr '\n' ' ')"
     [[ -n "$held" ]] && printf '  note    you are talking to %s: workers leave its wallet alone (%s)\n' \
       "$(coordinator_agent)" "${held% }"

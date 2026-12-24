@@ -392,6 +392,22 @@ cmd_discover() {
       # which refreshing will not change.
       examined_agents: $examined,
       buckets: $buckets,
+      # Wallets an earlier pass found and this one did not: a sign-in that
+      # expired, an agent that moved where it keeps it, a key removed. A wallet
+      # that drops out of discovery is otherwise simply absent - nothing says a
+      # lane was lost. Kept with the date it went missing until it comes back,
+      # or for FA_GONE_DAYS (14) if it never does - a key removed on purpose
+      # stops being reported then.
+      gone: ( ($prev[0].gone // {}) as $was_gone
+              | $was_gone
+                + ( $old | with_entries(select(.key as $k | $buckets | has($k) | not))
+                    | with_entries(.key as $k | .value |= {provider, agents: (.reachable_via // []),
+                                  since: (now | todate),
+                                  credential: (if ($identified | index($k)) != null
+                                               then "found" else "missing" end)}) )
+              | with_entries(select(.key as $k | $buckets | has($k) | not))
+              | with_entries(select(((.value.since // "") | length) == 0
+                  or (now - (.value.since | fromdateiso8601)) < (($gone_days|tonumber) * 86400))) ),
       agent_stats: ($old_agent_stats | map_values(
                       .stats |= ((. // {ok:0, fail:0}) | dated)
                     | .cat_stats |= ((. // {}) | map_values(dated)))),
@@ -402,7 +418,7 @@ cmd_discover() {
         usable_models: ([$buckets[].models[] | select(.free and .suitable)] | length),
         phantom: ($phantom | length)
       } }
-  ' --arg floor "$CONTEXT_FLOOR" --arg nontext "$NONTEXT_FAMILIES" \
+  ' --arg floor "$CONTEXT_FLOOR" --arg nontext "$NONTEXT_FAMILIES" --arg gone_days "${FA_GONE_DAYS:-14}" \
     --argjson identified "$(printf '%s\n' "$_ident" \
         | grep -oE 'bucket=[^ ]+' | sed 's/bucket=//' | sort -u | jq -R . | jq -sc . )" \
     --argjson examined "$( { printf '%s\n' "$_ident" | awk 'NF{print $1}'
@@ -438,7 +454,8 @@ record_probe() { # $1=bucket $2=model_arg $3=state $4=ms $5=what it said (option
   # Read-modify-write under the registry lock (registry_txn), like run.sh's
   # record(): a probe and a build may touch the registry at the same moment.
   registry_txn '
-    .buckets[$b].models |= map(
+    (.buckets[$b].health // {}) as $was
+    | .buckets[$b].models |= map(
       if ([.routes[].model_arg] | index($u)) != null
       then .probe = ({state:$s, at:(now|todate), ms:$ms}
                      + (if $r != "" then {reason:$r} else {} end)) else . end)
@@ -457,6 +474,7 @@ record_probe() { # $1=bucket $2=model_arg $3=state $4=ms $5=what it said (option
                + (if $r != "" then {reason:$r} else {} end))
          # timeout/dead demote the MODEL; the bucket keeps its prior state.
          else . end)
+    | .buckets[$b].health |= with_since($was)
   ' --arg b "$bid" --arg u "$model" --arg s "$state" --argjson ms "${ms:-0}" --arg r "$reason"
 }
 
@@ -468,9 +486,11 @@ record_probe() { # $1=bucket $2=model_arg $3=state $4=ms $5=what it said (option
 # older line is dropped when there is none, so nothing stale is repeated.
 mark_unresponsive() { # $1=bucket $2=what the last model said (optional)
   log "$1: no model answered - not a lane until a probe does"
-  registry_txn '.buckets[$b].health.state = "unresponsive"
+  registry_txn '(.buckets[$b].health // {}) as $was
+                | .buckets[$b].health.state = "unresponsive"
                 | if $r != "" then .buckets[$b].health.reason = $r
-                  else del(.buckets[$b].health.reason) end' --arg b "$1" --arg r "${2:-}"
+                  else del(.buckets[$b].health.reason) end
+                | .buckets[$b].health |= with_since($was)' --arg b "$1" --arg r "${2:-}"
 }
 
 # Free models of a bucket, reachable through its preferred agent, best-known first.
@@ -538,6 +558,84 @@ cmd_probe() {
 # Cheap, offline answer to "how many independent lanes do I have right now?"
 # The coordinator consults this BEFORE deciding to fan out, so it must never
 # touch the network - it reads recorded health only.
+# A bucket that is a lane right now, as a jq expression on `$b` with `$now`
+# bound: the one definition `lanes`, `lanes -v` and `lanes --report` share.
+# Single-quoted jq with the metered predicate injected as text and the
+# timestamp passed properly via --arg + ($now|tonumber), the same pattern
+# run.sh and orch.sh already use. A prior version JSON-encoded $now with
+# `jq -R @json` and spliced the result directly, which produces a JSON
+# STRING ("1789877241"), not a number - jq orders every number before
+# every string, so `.cooldown_until <= "<string>"` was true unconditionally,
+# regardless of how far in the future the cooldown actually was.
+live_pred() {
+  printf '%s' '( ( $b | '"$(metered_include_pred)"' ) and ( $b | '"$(wallet_answered_pred)"' )
+        and (($b.health.cooldown_until // 0) <= ($now|tonumber))
+        and $b.health.state != "no_credits" and $b.health.state != "auth_error"
+        and ([$b.models[] | select(.free)
+                 | select((.cooldown_until // 0) <= ($now|tonumber))] | length > 0) )'
+}
+
+# Wallets that need a person, one per line as "<id><TAB><what to say>": out
+# until someone acts (a refused sign-in, a spent allowance, no answer, a
+# provider setting) or gone (discovery no longer finds the credential). A rate
+# limit is not here: it cools down and comes back on its own. What it says is
+# the line to act on, with the date it went out, so a lane that died a month
+# ago does not read like one that blinked this morning. doctor, the refresh and
+# `fa jobs --news` print these; this is their one wording.
+lanes_trouble() {
+  [[ -f "$REGISTRY" ]] || return 0
+  registry_read '
+    def day: if . == null or . == "" then "" else .[0:10] end;
+    def since($s): if ($s | day) == "" then "" else " since \($s | day)" end;
+    def said($r): if ($r // "") == "" then ""
+                  else " It says: \($r)" + (if ($r | test("[.!?]$")) then "" else "." end) end;
+    (.buckets[] | . as $b | $b.health as $h | ($b.preferred_agent // "its agent") as $a
+      | ($h.state // "") as $st
+      | select($st | IN("auth_error", "no_credits", "unresponsive", "opt_in_required"))
+      | "\($b.id)\t\($b.id) (\($a)) is out\(since($h.since)): " +
+        (if $st == "auth_error" then
+           "its sign-in is refused.\(said($h.reason)) Sign \($a) in again, then: fa probe --bucket \($b.id)"
+         elif $st == "no_credits" then
+           "its allowance is spent.\(said($h.reason)) It comes back once it renews: fa probe --bucket \($b.id)"
+         elif $st == "opt_in_required" then
+           "a setting at the provider refuses its free models.\(said($h.reason)) Turn it on, then: fa probe --bucket \($b.id)"
+         else
+           "no model answered its last probe.\(said($h.reason)) Recheck: fa probe --bucket \($b.id)"
+         end)),
+    ((.gone // {}) | to_entries[] | .key as $id | .value as $g
+      | (($g.agents // []) | join(", ")) as $a
+      | (if $a == "" then "its agent" else $a end) as $who
+      | (if ($g.since // "") == "" then "" else
+           " If you removed it on purpose, this note stops on \((($g.since | fromdateiso8601) + (($days|tonumber) * 86400)) | todate | day)." end) as $ends
+      | "\($id)\t\($id) (\(if $a == "" then "?" else $a end)) is gone\(since($g.since)): " +
+        (if $g.credential == "found" then
+           "its credential is still there, but it reaches no free model any more. Check what the provider offers, then: fa refresh.\($ends)"
+         else
+           "discovery no longer finds its credential. If \($who) was signed out, or keeps its sign-in somewhere new, sign it in again, then: fa refresh.\($ends)"
+         end))
+  ' --arg days "${FA_GONE_DAYS:-14}"
+}
+
+# Every wallet's state, one TSV line each, for tools: id, agent, live (1/0),
+# metered (1/0), state, since, reason - and a line per gone wallet with state
+# "gone". doctor counts free and metered lanes from it, and `fa jobs --news`
+# compares it with what it last told the coordinator.
+lanes_report() {
+  [[ -f "$REGISTRY" ]] || return 0
+  local now; now="$(now_epoch)"
+  registry_read '
+    (.buckets[] | . as $b
+      | [$b.id, ($b.preferred_agent // ""), (if '"$(live_pred)"' then "1" else "0" end),
+         (if ($b.metered // false) then "1" else "0" end), ($b.health.state // ""),
+         ($b.health.since // ""), (($b.health.reason // "") | gsub("[\t\n]"; " "))]
+      | @tsv),
+    ((.gone // {}) | to_entries[]
+      | [.key, ((.value.agents // []) | join(",")), "0", "0", "gone", (.value.since // ""), ""]
+      | @tsv)' --arg now "$now"
+}
+
+# How many lanes are healthy - reads recorded health only and never touches
+# the network.
 cmd_lanes() {
   [[ -f "$REGISTRY" ]] || { echo 0; return 0; }
   # --workers: only the lanes a worker may take - the coordinator's own wallet
@@ -545,29 +643,20 @@ cmd_lanes() {
   # must never call a working machine laneless because a coordinator is talking.
   local verbose=0 workers=0 a
   for a in "$@"; do
-    case "$a" in -v) verbose=1 ;; --workers) workers=1 ;; esac
+    case "$a" in
+      -v) verbose=1 ;;
+      --workers) workers=1 ;;
+      --report)  lanes_report; return 0 ;;
+      --trouble) lanes_trouble; return 0 ;;
+    esac
   done
-  local now metered_include answered live res
+  local now live res
   now="$(now_epoch)"
-  metered_include="$(metered_include_pred)"
-  answered="$(wallet_answered_pred)"
   res="$(coordinator_buckets_json)"
-  # Single-quoted jq with the metered predicate injected as text and the
-  # timestamp passed properly via --arg + ($now|tonumber), the same pattern
-  # run.sh and orch.sh already use. A prior version JSON-encoded $now with
-  # `jq -R @json` and spliced the result directly, which produces a JSON
-  # STRING ("1789877241"), not a number - jq orders every number before
-  # every string, so `.cooldown_until <= "<string>"` was true unconditionally,
-  # regardless of how far in the future the cooldown actually was.
-  live='. as $b |
-      ( ( '"$metered_include"' ) and '"$answered"'
-        and (($b.health.cooldown_until // 0) <= ($now|tonumber))
-        and $b.health.state != "no_credits" and $b.health.state != "auth_error"
-        and ([$b.models[] | select(.free)
-                 | select((.cooldown_until // 0) <= ($now|tonumber))] | length > 0) )'
+  live="$(live_pred)"
   local n held=""
   [[ $workers -eq 1 ]] && held='select(.id | IN($res[]) | not) |'
-  n="$(registry_read "[ .buckets[] | ${held} select(${live}) ] | length" --arg now "$now" --argjson res "$res")"
+  n="$(registry_read "[ .buckets[] | ${held} . as \$b | select(${live}) ] | length" --arg now "$now" --argjson res "$res")"
   if [[ $verbose -eq 1 ]]; then
     printf 'healthy lanes: %s\n' "$n"
     [[ "$res" != "[]" ]] && printf '  workers leave the coordinator alone: it runs on %s, so its wallet is held back\n' "$(coordinator_agent)"
@@ -575,15 +664,14 @@ cmd_lanes() {
       | . as $b
       | ([$b.models[] | select(.free)
           | select((.cooldown_until // 0) <= ($now|tonumber))] | length) as $usable
-      | ( ( '"$metered_include"' ) and '"$answered"'
-         and (($b.health.cooldown_until // 0) <= ($now|tonumber))
-         and $b.health.state != "no_credits" and $b.health.state != "auth_error"
-         and $usable > 0) as $live
+      | '"${live}"' as $live
       | ([$b.models[] | select(.free and .suitable == false)] | group_by(.unsuitable_reason)
          | map("\(length) \(.[0].unsuitable_reason)") | join(" · ")) as $cut
       | ([$b.models[] | select(.free and .suitable != false)] | length) as $ok
-      | "  \(if $live then "LANE    " elif ($b.metered // false) then "metered " else "unusable" end) \($b.id)  \($b.preferred_agent)  \($ok) usable\(if $cut != "" then " (\($cut) filtered)" else "" end)  health=\($b.health.state)\(if $b.health.state == "unresponsive" then "  (no model answered - recheck: fa probe --bucket \($b.id))" elif $b.health.state == "opt_in_required" then "  (a setting at the provider refuses its free models - turn it on, then: fa probe --bucket \($b.id))" else "" end)\(if ($b.tos == "caution" or $b.tos == "avoid") then "  [TOS:\($b.tos)]" else "" end)\(if ($b.id | IN($res[])) then "  [held for the coordinator]" else "" end)\(if ($b.health.reason // "") != "" then "\n      says: \($b.health.reason)" else "" end)"' \
+      | "  \(if $live then "LANE    " elif ($b.metered // false) then "metered " else "unusable" end) \($b.id)  \($b.preferred_agent)  \($ok) usable\(if $cut != "" then " (\($cut) filtered)" else "" end)  health=\($b.health.state)\(if ($b.health.since // "") != "" and $b.health.state != "ok" then " since \($b.health.since[0:10])" else "" end)\(if $b.health.state == "unresponsive" then "  (no model answered - recheck: fa probe --bucket \($b.id))" elif $b.health.state == "opt_in_required" then "  (a setting at the provider refuses its free models - turn it on, then: fa probe --bucket \($b.id))" else "" end)\(if ($b.tos == "caution" or $b.tos == "avoid") then "  [TOS:\($b.tos)]" else "" end)\(if ($b.id | IN($res[])) then "  [held for the coordinator]" else "" end)\(if ($b.health.reason // "") != "" then "\n      says: \($b.health.reason)" else "" end)"' \
       --arg now "$now" --argjson res "$res"
+    registry_read '(.gone // {}) | to_entries[]
+      | "  gone     \(.key)  \((.value.agents // []) | join(","))  since \((.value.since // "?")[0:10]) - discovery no longer finds its credential"'
   else
     printf '%s\n' "$n"
   fi

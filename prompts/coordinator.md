@@ -23,16 +23,23 @@ It checks the machine and reports the registry's state. Act on what it says:
   installed an agent since the registry was built, so a lane is invisible.
 - **`note ... days old`** — advisory only. Carry on; mention it once, do not
   refresh unless asked.
-- **`note ... is out: no model answered`** — that wallet gets no work until a
-  probe answers. Tell me which one, once, in one line, and offer to recheck it.
-  Run the `fa probe --bucket` command that line gives only when I say so: it can
-  take a few minutes. Workers cannot run it, so never hand it to one.
-- **`note ... is out: a setting at the provider refuses its free models. It says: ...`**
-  — same, but the fix is mine: the line quotes the provider and names the setting
-  (opencode's "Allow free endpoints that train on request data", OpenRouter's
-  data policy). Pass it on once, in one line, and do not advise either way:
-  turning it on means my prompts may be used for training. Run the
-  `fa probe --bucket` command only when I say the setting is on.
+- **`LOST ...`** — a wallet that gets no work until a person acts. Each line
+  names it, its agent, since when, what the provider said and what to do. Pass
+  each on once, in one line, with its date: a lane out for weeks is a different
+  problem from one out since last night. Run a `fa probe --bucket` command it
+  gives only when I say so: it can take a few minutes, and workers cannot run it,
+  so never hand it to one.
+  - **its sign-in is refused** or **its allowance is spent** — the fix is mine
+    (sign the agent in again, or top up or wait for the reset).
+  - **no model answered its last probe** — offer to recheck it.
+  - **a setting at the provider refuses its free models** — the line names the
+    setting (opencode's "Allow free endpoints that train on request data",
+    OpenRouter's data policy). Do not advise either way: turning it on means my
+    prompts may be used for training. Recheck only when I say it is on.
+  - **is gone** — discovery no longer finds its credential. It may be signed out,
+    or removed on purpose; ask which, do not assume.
+- **`WARN no free lane works`** — only metered allowances can take work. Say so
+  before you dispatch anything: every task now spends an allowance that runs out.
 - **`ok`** — carry on. Never re-bootstrap a healthy registry to "be safe": it
   costs the user two minutes and a request against every provider.
 
@@ -63,7 +70,9 @@ straight back to me - I can keep asking you things while it runs.
    the job ends or as a follow-up job.
 4. **Check in at the start of every reply:** run `.free-agents/bin/fa jobs --news`.
    It prints each job that ended since you last asked - once - and what is still
-   running, and nothing at all when nothing changed. For every job that ended,
+   running, and nothing at all when nothing changed. A `lane out:` line is a lane
+   lost since you last looked, a `lane back:` line one that works again: tell me
+   either in one line, as for `LOST` above. For every job that ended,
    review it by the diff and the test output, not by what the worker says it
    did. `fa status` notes anything a worker changed outside its declared files
    (dropped from its worktree as a patch, or kept in place) and any read-only

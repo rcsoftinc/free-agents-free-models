@@ -122,7 +122,7 @@ assert_contains "a job with no exit and no process shows DIED" "$(fajobs)" "j99 
 news="$(fajobs --news)"
 assert_contains "--news reports a job that ended" "$news" "ended: j1 done after"
 assert_contains "  ...with what to review" "$news" "review it: fa jobs j1"
-assert_contains "  ...including a dispatch's tasks" "$news" "fa status (its tasks)"
+assert_contains "  ...and for a dispatch, fa review" "$news" "review it: fa review (each task"
 assert_eq "--news reports each ending only once" "$(fajobs --news | grep -c '^ended:' || true)" "0"
 STUB_HOLD=4 out="$(cd "$PROJ" && "$FA" run --detach -b b0:fp0 "news in progress" </dev/null 2>&1)"
 nid="$(grep -o 'job j[0-9]*' <<<"$out" | cut -d' ' -f2)"

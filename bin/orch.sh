@@ -19,6 +19,7 @@ set -euo pipefail
 #     orch.sh resume [--max-parallel N] [--dry-run] [--validate] [--isolate]     re-dispatch whatever is unfinished
 #     orch.sh status                   progress from the journal
 #     orch.sh solo RUN.SH-ARGS...      one prompt in its own copy (fa run)
+#     orch.sh review                   what the last run did, per task
 #
 #   TASKS.json:
 #     { "tasks": [
@@ -703,6 +704,7 @@ run_task() { # $1=task id ; runs in a subshell as a background job
   prompt="$(build_prompt "$id")"
   category="$(task_field "$id" category)"; category="${category:-coding}"
   out="${RESULTS}/${id}.out"; mkdir -p "$RESULTS"
+  rm -f "${RESULTS}/${id}.sha"     # this attempt's commit, when it makes one
 
   # Worktree isolation: claim a slot from the pool (see wt_pool_claim /
   # wt_pool_prepare above) instead of creating and tearing one down per
@@ -886,7 +888,8 @@ run_task() { # $1=task id ; runs in a subshell as a background job
           flock -w 30 9 || { log "WARNING: merge lock timed out for $id - files copied but NOT committed, a later dependent task will not see them"; exit 1; }
           git -C "$WORK" add -A -- "${merged[@]}" >/dev/null 2>&1
           mapfile -d '' -t msg_args < <(fa_message_args "fa: ${id}" "$id")
-          fa_commit -q "${msg_args[@]}" -- "${merged[@]}" >/dev/null 2>&1
+          fa_commit -q "${msg_args[@]}" -- "${merged[@]}" >/dev/null 2>&1 \
+            && git -C "$WORK" rev-parse HEAD > "${RESULTS}/${id}.sha"
         ) 9>"${ORCH_DIR}/.merge.lock" \
           && log "merged and committed $id changes from worktree" \
           || log "WARNING: $id changes were copied but the commit failed - a later dependent task may not see them; check ${ORCH_DIR}/.merge.lock contention or run 'git -C $WORK status'"
@@ -925,7 +928,8 @@ run_task() { # $1=task id ; runs in a subshell as a background job
          "bucket=$(jq -r '.bucket // ""' <<<"${meta:-null}")" \
          "model=$(jq -r '.model // ""' <<<"${meta:-null}")" \
          "agent=$(jq -r '.agent // ""' <<<"${meta:-null}")" \
-         "verified=$(jq -r 'if .verify == "passed" then "yes" else "" end' <<<"${meta:-null}")" ;;
+         "verified=$(jq -r 'if .verify == "passed" then "yes" else "" end' <<<"${meta:-null}")" \
+         "sha=$(cat "${RESULTS}/${id}.sha" 2>/dev/null)" ;;
     5) journal no_lane "$id" ;;          # not a failure: requeue
     *)
       if [[ -n "$verify_err" ]]; then
@@ -1054,7 +1058,10 @@ commit_work() { # $1=message $2=results name, rest=paths
   (
     flock -w 30 9 || exit 1
     git -C "$WORK" add -A -- "$@" >/dev/null 2>&1
-    fa_commit -q "${args[@]}" -- "$@" >/dev/null 2>&1
+    # The commit's sha, taken under the lock: after it, HEAD may already be
+    # another task's. The review names each task's commit by it.
+    fa_commit -q "${args[@]}" -- "$@" >/dev/null 2>&1 \
+      && git -C "$WORK" rev-parse HEAD > "${RESULTS}/${who}.sha"
   ) 9>"${ORCH_DIR}/.merge.lock"
 }
 
@@ -1883,6 +1890,8 @@ cmd_run() {
     project_check || check_ok=1
     if [[ "$mode" == push ]]; then push_finish || push_ok=1
     elif [[ -n "$RUN_BRANCH" ]]; then land_run || push_ok=1; fi
+    write_review
+    log "what this run did, per task: fa review"
   fi
   # Surface anything the tool noticed about ITSELF during this run, so a real
   # project can feed a fix back rather than the observation dying with the run.
@@ -1897,6 +1906,107 @@ cmd_run() {
     log "review with: fa findings     file one with: fa findings --issue"
   fi
   [[ "$nfail" -eq 0 && $check_ok -eq 0 && $push_ok -eq 0 ]]
+}
+
+# ----------------------------------------------------------------- review --
+# What a run did, in one place, for whoever reviews it: per task, how it ended,
+# who wrote it, whether its own check passed, its commit and the files it
+# changed, and what fa dropped or put back; then the project check and where
+# the work went. Written at the end of every run to .orch/results/_review.txt,
+# printed by `fa review`. It says where to look - the commit, the whole diff -
+# and never replaces looking: a reviewer reads the diff and the tests.
+REVIEW_FILE="${RESULTS}/_review.txt"
+
+review_task_line() { # $1=task id -> its lines
+  local id="$1" ev sha who att verified files
+  ev="$(jq -c --arg t "$id" 'select(.task == $t)' "$JOURNAL" 2>/dev/null)" || true
+  # A start that found no lane free tried nothing.
+  att=$(( $(grep -c '"event":"started"' <<<"$ev" || true) - $(grep -c '"event":"no_lane"' <<<"$ev" || true) ))
+  local done_ev; done_ev="$(jq -c 'select(.event == "done")' <<<"$ev" | tail -1)"
+  if [[ -n "$done_ev" ]] && grep -qxF -- "$id" <<<"$(completed_tasks)"; then
+    who="$(jq -r 'if (.agent // "") == "" then "" elif (.model // "") == "" then .agent else "\(.agent):\(.model)" end' <<<"$done_ev")"
+    verified="$(jq -r '.verified // ""' <<<"$done_ev")"
+    sha="$(jq -r '.sha // ""' <<<"$done_ev")"
+    printf '%-14s done, %s%s, %s attempt(s)\n' "$id" \
+      "$([[ "$verified" == yes ]] && echo "its own check passed" || echo "no check of its own")" \
+      "${who:+ - ${who}}" "${att:-1}"
+    if [[ -n "$sha" ]] && git -C "$WORK" cat-file -e "${sha}^{commit}" 2>/dev/null; then
+      files="$(git -C "$WORK" show --stat=72 --format= "$sha" 2>/dev/null | sed '/^$/d')"
+      printf '               %s  git show %s\n' "${sha:0:7}" "${sha:0:7}"
+      printf '%s\n' "$files" | sed 's/^ */                 /'
+    else
+      printf '               no commit (in place, or nothing it declared changed)\n'
+    fi
+  elif grep -qxF -- "$id" <<<"$(failed_tasks)"; then
+    local why
+    why="$(jq -rs '[.[] | select(.event | IN("verify_failed","unverified","validation_failed","attempt_failed"))] | last
+      | if . == null then "it failed"
+        elif .event == "verify_failed" then "its check `\(.cmd)` failed"
+        elif .event == "unverified" then "it did not write what it declared: \(.missing)"
+        elif .event == "validation_failed" then "what it wrote does not parse"
+        else "the agent failed (exit \(.rc // "?"))" end' <<<"$ev" 2>/dev/null)" || true
+    printf '%-14s FAILED after %s attempt(s): %s - .orch/results/%s.err\n' "$id" "${att:-1}" "${why:-it failed}" "$id"
+  elif grep -qxF -- "$id" <<<"$(skipped_tasks)"; then
+    printf '%-14s skipped: its "when" clause said not to run\n' "$id"
+  elif is_halted "$id"; then
+    local r; r="$(task_blocked "$id" || true)"
+    printf '%-14s waiting on you: %s\n' "$id" "${r:-blocked by a dependency above}"
+  else
+    printf '%-14s not run yet\n' "$id"
+  fi
+  # What fa dropped or put back, for this task.
+  jq -r 'select(.event == "undeclared")
+         | "               not its files, \(.fate)\(if (.patch // "") != "" then " (patch: \(.patch))" else "" end): \(.files)"' \
+    <<<"$ev" 2>/dev/null | tail -1
+  jq -r 'select(.event == "protected") | "               read-only, put back: \(.files)"' <<<"$ev" 2>/dev/null | tail -1
+  return 0
+}
+
+write_review() {
+  [[ -f "$JOURNAL" ]] || return 0
+  mkdir -p "$RESULTS"
+  local tip="" range="" plan id
+  plan="$(jq -r 'select(.event == "plan") | .md5' "$JOURNAL" 2>/dev/null | tail -1)" || true
+  {
+    printf 'fa review - %s, plan %s (%s tasks)\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${plan:0:7}" "$(task_ids | grep -c . || true)"
+    if [[ -n "$RUN_BRANCH" ]]; then
+      tip="$(git -C "$WORK" rev-parse HEAD 2>/dev/null)" || true
+      range="${RUN_FROM:0:7}..${tip:0:7}"
+      printf 'built on %s, from %s at %s\n' "$RUN_BRANCH" "${RUN_BASE:-a detached HEAD}" "${RUN_FROM:0:7}"
+      if [[ -n "$tip" && "$tip" != "$RUN_FROM" ]]; then
+        printf '  %s commit(s), %s\n' "$(git -C "$WORK" rev-list --count "${RUN_FROM}..${tip}")" \
+          "$(git -C "$WORK" diff --shortstat "$RUN_FROM" "$tip" | sed 's/^ *//')"
+        printf '  the whole diff: git diff %s\n' "$range"
+      else
+        printf '  nothing was committed\n'
+      fi
+    elif [[ $RUN_IN_PLACE -eq 1 ]]; then
+      printf 'in place: the work is in your working directory, not committed - git diff shows it\n'
+    fi
+    case "$LAND_RESULT" in
+      landed) printf 'landed on %s (%s)\n' "$RUN_BASE" "$(jq -rs '[.[] | select(.event=="landed")] | last | .how // ""' "$JOURNAL")" ;;
+      left)   printf 'NOT LANDED: %s\n  to take it: git merge %s\n' \
+                "$(jq -rs '[.[] | select(.event=="land_skipped")] | last | .reason // ""' "$JOURNAL")" "$RUN_BRANCH" ;;
+    esac
+    [[ "$(project_mode)" == push && -n "$RUN_BRANCH" ]] && printf 'push mode: see fa status for the pull request and CI\n'
+    case "$CHECK_RESULT" in
+      passed) printf 'project check passed: `%s`\n' "$(project_setting verify)" ;;
+      fixed)  printf 'project check failed, and a worker fixed it: `%s`\n' "$(project_setting verify)" ;;
+      failed) printf 'PROJECT CHECK FAILS: `%s` - .orch/results/_check.log\n' "$(project_setting verify)" ;;
+      *)      [[ -n "$(project_setting verify)" ]] || printf 'no project check (verify: in .orch/config.yaml)\n' ;;
+    esac
+    printf '\n'
+    while IFS= read -r id; do
+      [[ -n "$id" ]] && review_task_line "$id"
+    done < <(task_ids)
+    printf '\nThis says where to look. Read the diff and the test output before you call it done.\n'
+  } > "${REVIEW_FILE}.tmp" 2>/dev/null && mv "${REVIEW_FILE}.tmp" "$REVIEW_FILE"
+  return 0
+}
+
+cmd_review() {
+  [[ -f "$REVIEW_FILE" ]] || { echo "no run has ended in this project yet - nothing to review"; return 0; }
+  cat "$REVIEW_FILE"
 }
 
 # ------------------------------------------------------------- one prompt --
@@ -1967,8 +2077,14 @@ cmd_solo() { # run.sh arguments
     log "WARNING: the worker's change could not be committed; it is kept: git apply ${patch#"${PROJECT}"/}"
     wt_pool_release; return 1
   fi
-  local lrc=0
+  local lrc=0 sha
   land_run || lrc=1
+  # What landed, for whoever reviews it: the commit and its files.
+  sha="$(git -C "$dir" rev-parse HEAD 2>/dev/null)" || true
+  if [[ -n "$sha" ]]; then
+    log "review: ${sha:0:7} $(git -C "$dir" show --shortstat --format= "$sha" | sed 's/^ *//' | sed '/^$/d')$([[ $lrc -eq 0 ]] && echo ", landed on ${RUN_BASE}" || echo ", on ${RUN_BRANCH}")$(jq -r 'select(.verify == "passed") | ", its check passed"' <<<"$(sed -n 's/^---RUN-META--- //p' "$errf" | tail -1)" 2>/dev/null) - git show ${sha:0:7}"
+    git -C "$dir" show --stat=72 --format= "$sha" 2>/dev/null | sed '/^$/d; $d' | while IFS= read -r l; do log "  ${l# }"; done
+  fi
   wt_pool_release
   return "$lrc"
 }
@@ -2137,14 +2253,18 @@ cmd_init() {
   # Create default .orch/config.yaml if not present
   if [[ ! -f "${ORCH_DIR}/config.yaml" ]]; then
     cat > "${ORCH_DIR}/config.yaml" <<'EOF'
-# What fa does with a run's work once its tasks are done:
-#   strict  - leave it in the project for you to review (default)
+# In a git project a run builds on its own branch, fa/<time>, in its own
+# worktree (.orch/worktrees/run), from your last commit - your working
+# directory is left alone while it runs. What fa does with the work then:
+#   strict  - land it in the branch you had checked out: a fast-forward, or a
+#             merge git says is clean; otherwise leave it on its branch, with
+#             the reason and the git merge that takes it (default)
 #   local   - the same, and never touches a remote
-#   push    - put it on a new branch (in its own worktree - your working
-#             directory is left alone), push it, open a pull request, wait for
-#             CI and send a worker to fix what CI reports. Needs git, an origin
-#             remote and gh logged in. A plan keeps its branch while its pull
-#             request is open; a new plan starts a new one.
+#   push    - push the branch, open a pull request, wait for CI and send a
+#             worker to fix what CI reports. Needs an origin remote and gh
+#             logged in. A plan keeps its branch while its pull request is
+#             open; a new plan starts a new one.
+# Without git, or with FA_IN_PLACE=1, a run works in your directory instead.
 mode: strict
 
 # push mode: merge the pull request once its checks pass - only work something
@@ -2160,19 +2280,22 @@ automerge: false
 # the tests - and a task may still write any file it declares in its "files".
 readonly: tests/* test/* spec/* __tests__/* src/test/* */tests/* */test/* */__tests__/* */src/test/* *.Tests/* *.test.* *.spec.* *_test.* .github/*
 
-# The project's own check, run where a run's work landed once its tasks are
-# done (bash -c, in the project root). Each task's verify proves that task;
-# this proves them together. When it fails, one worker is sent to fix it.
+# The project's own check, run on the run's branch once its tasks are done -
+# on exactly what will land (bash -c, at the root of that checkout). Each
+# task's verify proves that task; this proves them together. When it fails,
+# one worker is sent to fix it, and a check that still fails does not land.
 # For example: npm test | dotnet test | ./gradlew test | pytest
-# In push mode it runs in a fresh checkout, after setup: below.
+# It runs in a fresh checkout, after setup: below.
 verify:
 
 # What a fresh checkout needs before any task runs in it (bash -c, in that
-# checkout): the installs and generated files git does not carry. Run once
-# per new worktree - a pool slot when it is created, push mode's run
-# worktree - and again when this line changes. What it installs stays
-# between tasks. A failure is reported (fa status) and the tasks still run.
+# checkout): the installs, generated files and ignored files git does not
+# carry. Run once per worktree - the run's own, a pool slot, a fa run slot -
+# and again when this line changes. What it installs stays between runs. A
+# failure is reported (fa status) and the tasks still run. ../../.. is this
+# project from any of those worktrees, so an ignored .env can be linked in.
 # For example: npm ci | pip install -e . | dotnet restore
+#              npm ci && ln -sf ../../../.env .env
 # setup:
 EOF
     log "created ${ORCH_DIR}/config.yaml (mode: strict)"
@@ -2187,6 +2310,7 @@ usage() { sed -n '6,/^$/p' "$0" >&2; exit 3; }
 CMD="${1:-}"; shift || true
 # `solo` takes run.sh's arguments as they are - none of them are orch.sh's.
 if [[ "$CMD" == solo ]]; then cmd_solo "$@"; exit $?; fi
+if [[ "$CMD" == review ]]; then cmd_review; exit 0; fi
 # Before the option loop: a positional after `run` is copied over tasks.json
 # right there, and a worker must not get even that far (common.sh).
 case "$CMD" in run|resume) refuse_if_worker "orch.sh $CMD" ;; esac

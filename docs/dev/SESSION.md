@@ -8,7 +8,7 @@
 
 **Complete, working, and proven on a real project.** Published (public) at
 `github.com/rcsoftinc/free-agents-free-models`. Full suite green:
-**1355 assertions, 50 suites, offline** - and CI runs it on every push to master and
+**1415 assertions, 51 suites, offline** - and CI runs it on every push to master and
 every pull request (GitHub Actions, Ubuntu 24.04 + 26.04).
 
 **It has built real software unattended.** All independently verified against what
@@ -2199,3 +2199,43 @@ every path treated as written, only direct dependencies counted, folders not
 counted, the inside-the-project rule dropped, the type check dropped, the
 orch/dispatch/plan checks each removed, the planner's wording changed - each
 fail their own assertions.
+
+## Feature: a lost lane is said, not just recorded (2026-12-24)
+
+What the machine this tool runs on showed: both kilo wallets failed their sign-in
+on every nightly refresh from 2026-11-26 ("Your authentication token is invalid.
+Please sign in again."), and the hermes/nous wallet stopped being discovered
+after 2026-12-03. Nothing said so. The refresh ended rc=0 every night, doctor said
+READY with "6 healthy lanes" - and three of the six were metered allowances.
+
+- **`health.since`.** Every write of a wallet's health (`record_probe`,
+  `mark_unresponsive`, run.sh's breaker) goes through `with_since($was)`, one jq
+  definition in `REGISTRY_JQ_DEFS` that `registry_txn` prepends: a changed state
+  gets the moment, a repeated one keeps its first date.
+- **`gone`.** discover keeps a wallet that disappears under `.gone` with its
+  provider, agents, the day it went and whether the credential is still found
+  (`found`: present but reaches no free model; `missing`). It is dropped when the
+  wallet comes back, or `FA_GONE_DAYS` (14) after it went.
+- **`buckets.sh lanes --trouble` / `--report`.** One predicate (`live_pred`)
+  decides what is a lane. `--trouble` is one line per wallet that needs a person
+  (auth_error, no_credits, unresponsive, opt_in_required, gone), with the date,
+  the provider's words and the fix; `--report` is the TSV for scripts.
+- **doctor** prints the split ("N healthy lane(s) (F free, M metered)", also on a
+  stale or aged registry), `WARN` when no free lane works, and the `--trouble`
+  lines as `LOST`, replacing the old unresponsive/opt-in note loop.
+- **refresh** prints the split and the same lines as `[fa] LOST ...`, so
+  refresh.log - the scheduled run's only reader - has them.
+- **`fa jobs --news`** compares `--trouble` with what it last told this project
+  (kept under `$STATE_DIR/news/`, so nothing is written into a project) and says
+  `lane out:` once, again if the state changes, and `lane back:` once.
+- **A died job's clock** stops at its log's last write. `fa jobs` had shown one
+  killed job as running for 67806 minutes.
+- The stubs gain an `authfail` mode with kilo's real message, and the taxonomy
+  self-test has that message as `auth_error`.
+
+`test_loud_lanes.sh` (39 assertions) and new sections in test_discover.sh (gone)
+and test_bootstrap.sh (the refresh log). Mutations, each caught: the trouble
+states narrowed, `since` refreshed on a repeat, `since` never set, the breaker's
+`since` dropped, news repeating itself, `lane back` silenced, metered counted as
+free, the no-free warning dropped, the died-job clock reverted, the trouble
+filter emptied, a gone wallet's date reset, gone never expiring.

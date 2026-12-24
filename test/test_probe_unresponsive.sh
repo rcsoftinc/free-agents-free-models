@@ -40,7 +40,7 @@ assert_contains "and how to recheck it" "$out" "fa probe --bucket b0:fp0"
 # The coordinator reads doctor at the start of a session, which is how the user
 # hears about it. No expiry means nothing else would ever say so.
 out="$(timeout 90 "$REPO/bin/fa" doctor 2>&1)"
-assert_contains "doctor names the wallet that is out" "$out" "b0:fp0 is out"
+assert_contains "doctor names the wallet that is out" "$out" "LOST    b0:fp0 (opencode) is out"
 assert_contains "and gives the recheck command" "$out" "Recheck: fa probe --bucket b0:fp0"
 out="$(DRY_RUN_LIMIT=0 timeout 60 "$REPO/bin/run.sh" --dry-run 2>&1 >/dev/null)"
 assert_contains "the exclusion trace names the reason" "$out" "bucket did not answer its probe"

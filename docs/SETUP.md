@@ -456,6 +456,33 @@ both name a wallet that is out and give the recheck command, and the coordinator
 tells you when `fa doctor` reports one. You or the coordinator can run the probe;
 workers are refused, on purpose.
 
+Every wallet out in a way only a person can fix is one `LOST` line, the same in
+`fa doctor`, in `refresh.log` and in `fa lanes --trouble`:
+
+| State | What it means | The line says to |
+|---|---|---|
+| `auth_error` | the agent's sign-in or key is refused | sign the agent in again, then probe |
+| `no_credits` | the allowance is spent | top up or wait for the reset, then probe |
+| `unresponsive` | no model answered | probe |
+| `opt_in_required` | a provider setting refuses its free models | turn it on, then probe |
+| gone | discovery no longer finds the credential | sign it in again, then `fa refresh` |
+
+A rate limit is not on the list: it cools down by itself. Each line carries the
+date the wallet's state changed (`health.since` in the registry), so a sign-in
+that expired a month ago reads differently from one that expired last night. A
+wallet that drops out of discovery is kept under `gone` in the registry for
+`FA_GONE_DAYS` (14) from the day it went, then dropped, so a key removed on
+purpose stops being reported.
+
+The coordinator hears about it between sessions too: `fa jobs --news` compares
+the `LOST` list with what it last said in that project and prints `lane out:`
+for a wallet newly out (or out for a new reason) and `lane back:` for one that
+works again, once each. What it said is kept per project under
+`~/.local/state/free-agents/news/`, not in the project.
+
+`fa lanes --report` prints one tab-separated row per wallet for scripts: id,
+agent, live (1/0), metered (1/0), state, since, reason; gone wallets are rows too.
+
 `fa probe` prints what each model that did not answer said, in the provider's own
 words, and keeps the line with the wallet: `fa lanes -v` and `fa doctor` repeat it,
 so you do not have to run the CLI by hand to learn why.

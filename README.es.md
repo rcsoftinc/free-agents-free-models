@@ -476,6 +476,20 @@ hacerlo antes, ejecuta `fa probe --bucket <id>` o pídeselo a tu coordinador.
 Detalles (en inglés):
 [When a wallet drops out](docs/SETUP.md#when-a-wallet-drops-out).
 
+**Un carril perdido se dice, no solo se anota.** Cada billetera que te necesita
+—su inicio de sesión rechazado, su cuota gastada, nada que responda, un ajuste
+del proveedor en medio, o una credencial que el descubrimiento ya no encuentra—
+es una línea `LOST` en `fa doctor` y en el registro del refresco, con la fecha
+en que quedó fuera, lo que dijo el proveedor y qué hacer. Una billetera que
+desaparece del descubrimiento se guarda como *gone* durante 14 días
+(`FA_GONE_DAYS`), así que una llave que quitaste a propósito deja de
+mencionarse. El coordinador también se entera entre sesiones: `fa jobs --news`,
+que revisa en cada turno, dice `lane out:` la primera vez y `lane back:` cuando
+el carril vuelve a funcionar, una vez cada uno. Doctor cuenta aparte los
+carriles gratuitos y los medidos ("6 healthy lane(s) (3 free, 3 metered)") y
+avisa cuando ningún carril gratuito funciona, porque las cuotas medidas se
+acaban.
+
 ### Permisos
 
 Apruebas el trabajo a nivel de tarea, a través del coordinador, y los trabajadores

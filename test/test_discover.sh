@@ -199,5 +199,46 @@ else
   fail "discover wrote no registry"
 fi
 
+# --- 10. a wallet that drops out of discovery is remembered as gone ----------
+# Removing a credential used to make its bucket simply absent: nothing said a
+# lane was lost. A real one stayed missing for three weeks before anyone noticed.
+write_configs "sk-or-v1-DIFFERENTKEY99999999999"
+timeout 150 "$REPO/bin/buckets.sh" discover >/dev/null 2>&1
+gone_id="$(jq -r '.buckets | keys[] | select(startswith("openrouter:"))' "$REG" 2>/dev/null | head -1)"
+assert_ne "the opencode openrouter key is a bucket to begin with" "${gone_id:-}" ""
+assert_eq "nothing is gone while every credential is there" "$(jq -c '.gone // {}' "$REG")" "{}"
+# opencode loses its openrouter key; its own account stays.
+printf '{"opencode":{"type":"api","key":"%s"}}\n' "$OWN_KEY" > "$OPENCODE_AUTH"
+timeout 150 "$REPO/bin/buckets.sh" discover >/dev/null 2>&1
+assert_eq "the bucket is no longer a lane" "$(jq -r --arg k "$gone_id" '.buckets | has($k)' "$REG")" "false"
+assert_eq "it is listed as gone" "$(jq -r --arg k "$gone_id" '.gone | has($k)' "$REG")" "true"
+assert_eq "with the agent that reached it" "$(jq -c --arg k "$gone_id" '.gone[$k].agents' "$REG")" '["opencode"]'
+assert_eq "and the credential missing, not merely empty" "$(jq -r --arg k "$gone_id" '.gone[$k].credential' "$REG")" "missing"
+since1="$(jq -r --arg k "$gone_id" '.gone[$k].since' "$REG")"
+assert_true "dated when it went missing" '[[ "$since1" =~ ^20[0-9]{2}-[0-9]{2}-[0-9]{2}T ]]'
+sleep 1
+timeout 150 "$REPO/bin/buckets.sh" discover >/dev/null 2>&1
+assert_eq "a later discover keeps the date it first went missing" \
+  "$(jq -r --arg k "$gone_id" '.gone[$k].since' "$REG")" "$since1"
+out="$("$REPO/bin/buckets.sh" lanes --trouble 2>&1)"
+assert_contains "lanes --trouble says it is gone and since when" "$out" "${gone_id} (opencode) is gone since ${since1:0:10}"
+assert_contains "and what to do" "$out" "sign it in again, then: fa refresh"
+assert_contains "and when the note stops, for a key removed on purpose" "$out" "this note stops on"
+assert_contains "lanes -v lists it" "$("$REPO/bin/buckets.sh" lanes -v 2>&1)" "gone     ${gone_id}"
+assert_contains "lanes --report has a row for it" "$("$REPO/bin/buckets.sh" lanes --report 2>&1)" \
+  "${gone_id}"$'\t'"opencode"$'\t'"0"$'\t'"0"$'\t'"gone"
+FA_GONE_DAYS=0 timeout 150 "$REPO/bin/buckets.sh" discover >/dev/null 2>&1
+assert_eq "past FA_GONE_DAYS a wallet removed on purpose is no longer reported" \
+  "$(jq -r --arg k "$gone_id" '.gone | has($k)' "$REG")" "false"
+write_configs "sk-or-v1-DIFFERENTKEY99999999999"
+timeout 150 "$REPO/bin/buckets.sh" discover >/dev/null 2>&1
+printf '{"opencode":{"type":"api","key":"%s"}}\n' "$OWN_KEY" > "$OPENCODE_AUTH"
+timeout 150 "$REPO/bin/buckets.sh" discover >/dev/null 2>&1
+assert_eq "gone again" "$(jq -r --arg k "$gone_id" '.gone | has($k)' "$REG")" "true"
+write_configs "sk-or-v1-DIFFERENTKEY99999999999"
+timeout 150 "$REPO/bin/buckets.sh" discover >/dev/null 2>&1
+assert_eq "once the credential is back, it is a bucket again" "$(jq -r --arg k "$gone_id" '.buckets | has($k)' "$REG")" "true"
+assert_eq "and no longer gone" "$(jq -r --arg k "$gone_id" '.gone | has($k)' "$REG")" "false"
+
 end_suite
 final_report

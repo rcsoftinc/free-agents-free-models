@@ -61,7 +61,17 @@ assert_true "bootstrap wrote a registry inside the clone" '[[ -s "$REG" ]]'
 assert_json_valid "the registry is valid JSON" "$REG"
 assert_true "it found at least one bucket" '[[ $(jq -r ".buckets | length" "$REG") -ge 1 ]]'
 assert_contains "it reports a lane count" "$out" "healthy lane"
+assert_true "split into free and metered" '[[ "$out" =~ healthy\ lane\(s\):\ [0-9]+\ free,\ [0-9]+\ metered\. ]]'
 assert_contains "bootstrap self-installs the daily refresh cron" "$(cat "${FAKE_CRONTAB}")" "'$TOOL/bin/fa' refresh --scheduled"
+
+# A scheduled refresh has no reader but its log: a lane it finds refusing its
+# sign-in must be written there in words, not only into the registry.
+mode_for opencode authfail; mode_for kilo authfail; mode_for hermes authfail
+out="$(timeout 300 "$FA" refresh --scheduled 2>&1)"
+clear_modes
+assert_contains "a refresh that meets a refused sign-in says it is LOST" "$out" "^\\[fa\\] LOST "
+assert_contains "in doctor's words" "$out" "its sign-in is refused."
+timeout 300 "$FA" refresh --scheduled >/dev/null 2>&1
 
 # Probe durations are milliseconds. They were timed with `date +%s%3N`, which is
 # GNU-only: uutils coreutils (date on Ubuntu 26.04) prints nanoseconds for it,

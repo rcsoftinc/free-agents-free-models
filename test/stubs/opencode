@@ -159,6 +159,12 @@ case "$MODE" in
     printf 'generic failure: something went wrong'
     exit 1
     ;;
+  authfail)
+    # Kilo's own words when its stored sign-in has expired (seen nightly in a
+    # real refresh log from 2026-11-26 on): the wallet's, an auth_error.
+    printf '\033[91m\033[1mError: \033[0mYour authentication token is invalid. Please sign in again.\n'
+    exit 1
+    ;;
   contextoverflow)
     # A "neither" fault per classify.sh: the CALLER's prompt was too big, not
     # a fact about this model or wallet's quality.

@@ -293,12 +293,22 @@ now_ms() {
 # Read-modify-write the registry atomically. Concurrent tasks share this file,
 # so every mutation goes through here - a lost update would silently resurrect a
 # bucket that another worker just put into cooldown.
+# jq every registry write can use. with_since($was): a wallet's health keeps
+# `since`, the moment its state last changed - stamped now when the state
+# differs from $was (the health before this write), carried over when it does
+# not - so "out since 26 November" can be said, not just "out".
+REGISTRY_JQ_DEFS='def with_since($was):
+  if (.state // "") != ($was.state // "") then . + {since: (now | todate)}
+  elif ($was.since // null) != null then . + {since: $was.since}
+  else . end;
+'
+
 registry_txn() { # $1=jq program; remaining args passed to jq
   local prog="$1"; shift
   mkdir -p "$STATE_DIR"
   ( flock -w 20 9 || { echo "registry lock timeout" >&2; exit 3; }
     [[ -f "$REGISTRY" ]] || die "no registry; run: bin/buckets.sh discover"
-    jq "$@" "$prog" "$REGISTRY" > "${REGISTRY}.txn" \
+    jq "$@" "${REGISTRY_JQ_DEFS}${prog}" "$REGISTRY" > "${REGISTRY}.txn" \
       && mv "${REGISTRY}.txn" "$REGISTRY"
   ) 9>"$REGISTRY_LOCK"
 }

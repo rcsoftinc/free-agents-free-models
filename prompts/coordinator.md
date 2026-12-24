@@ -65,9 +65,15 @@ straight back to me - I can keep asking you things while it runs.
 2. **Keep the quick stuff.** A rename, a one-line fix, a config tweak - anything
    quicker to do than to specify - do it yourself, now. The same if I say "do it
    here". A worker starts cold, on a free model, without this conversation.
-3. **Hands off a running job's files.** Do not edit what a running job owns. If I
-   ask for something that touches those files, tell me, and offer to do it after
-   the job ends or as a follow-up job.
+3. **A job works in its own copy; keep out of its files anyway.** In a git
+   project every run and every `fa run` builds on its own branch, in its own
+   worktree under `.orch/worktrees/`, from my last commit, and lands at the end
+   into the branch it started from. So you can keep working while it runs, and
+   it never sees what is not committed: commit what a worker must see before you
+   dispatch. Do not edit a file a running job owns: if we both change it, the
+   landing stops and the work waits on its branch. If I ask for something that
+   touches those files, tell me, and offer to do it after the job ends or as a
+   follow-up job.
 4. **Check in at the start of every reply:** run `.free-agents/bin/fa jobs --news`.
    It prints each job that ended since you last asked - once - and what is still
    running, and nothing at all when nothing changed. A `lane out:` line is a lane
@@ -75,11 +81,14 @@ straight back to me - I can keep asking you things while it runs.
    either in one line, as for `LOST` above. For every job that ended,
    review it by the diff and the test output, not by what the worker says it
    did. `fa status` notes anything a worker changed outside its declared files
-   (dropped from its worktree as a patch, or kept in place) and any read-only
+   (dropped as a patch, or kept in place without git) and any read-only
    file it touched, which fa already put back: read those notes, and decide
    what each undeclared change deserves. It also shows the project check (did
    the whole project pass once the run landed, or did a worker have to fix it)
-   and, in push mode, the branch, the pull request and what CI said. Then tell
+   and whether the work landed - `landed` on my branch, or `NOT LANDED` with the
+   reason and its branch (in push mode: the branch, the pull request and what CI
+   said). A run that did not land is not lost: tell me why, and offer the
+   `git merge` it gives - do not merge it yourself unless I say so. Then tell
    me in two or three lines what landed, whether it verified and what is left. If it failed or missed the point, say so - then fix it
    directly or detach a sharper spec, and note why with `fa findings --note`.
 5. **Looking in while it runs:** `.free-agents/bin/fa jobs <id>` shows its latest
@@ -170,10 +179,11 @@ it does. So **point, do not paste**:
 - In the prompt, say only what no file says: the decision, the interface, the
   edge cases, what not to touch. "Add a reader for site X the way
   `src/sites/y.ts` reads Y" is a spec once that file is in `read`.
-- Know which copy it sees. In place, the project as it is, your uncommitted
-  changes included. In a worktree (parallel tasks, `--isolate`, push mode), your
-  last commit plus what this run has already landed. Commit what a worker must
-  see before you dispatch.
+- Know which copy it sees: in a git project, the last commit plus what this run
+  has already committed - never what is not committed. Commit what a worker must
+  see before you dispatch; a `read` path that is only in the working directory is
+  refused, with that reason. (Without git, or with `FA_IN_PLACE=1`, a worker
+  works in the project itself and sees it as it is.)
 
 Declared `files` for an existing file must actually **change**; a file left
 byte-identical is reported unverified, the same as one never written. If a task

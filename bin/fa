@@ -154,7 +154,10 @@ cmd_dispatch() { # $@ = [--graph] [--validate] [--isolate] [--detach] ["goal"]
       [[ -f "$tasks_file" ]] || { echo "fa dispatch: no goal given and no plan at ${tasks_file} - either pass a goal, or write tasks.json yourself first" >&2; exit 3; }
       jq -e '.tasks | type == "array" and length > 0' "$tasks_file" >/dev/null 2>&1 \
         || { echo "fa dispatch: ${tasks_file} has no tasks" >&2; exit 3; }
-      local unreadable; unreadable="$(read_problems "$tasks_file" "$PWD")"
+      # The job will build in its own copy, from the last commit - check there.
+      local unreadable from="$PWD" mine=""
+      if [[ -z "$(in_place_reason "$PWD")" ]]; then from="git:$PWD"; mine="$PWD"; fi
+      unreadable="$(read_problems "$tasks_file" "$from" "$mine")"
       if [[ -n "$unreadable" ]]; then
         printf 'fa dispatch: %s\n' "$unreadable" >&2
         echo "fa dispatch: fix the \"read\" paths in ${tasks_file}, then dispatch again" >&2
@@ -378,8 +381,18 @@ case "$cmd" in
       job_started_msg "$id"
       exit 0
     fi
-    # The project's read-only files apply to every run (common.sh); a task
-    # meant to write one says so with --writable.
+    # A run that names its directory (-w), or only shows what it would do
+    # (--dry-run), works where it is told. Every other one goes through
+    # orch.sh solo: in a git project, its own copy and a landing - never your
+    # working directory. The project's read-only files apply either way
+    # (common.sh); a task meant to write one says so with --writable.
+    in_place=0
+    for a in "$@"; do
+      case "$a" in -w|--workdir|--dry-run|-h|--help) in_place=1 ;; esac
+    done
+    if [[ $in_place -eq 0 ]]; then
+      ORCH_PROJECT="$(pwd)" exec "${HERE}/orch.sh" solo "$@"
+    fi
     ro=()
     while IFS= read -r g; do [[ -n "$g" ]] && ro+=(--readonly "$g"); done \
       < <(project_readonly_globs "$(pwd)")

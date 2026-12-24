@@ -94,8 +94,12 @@ assert_contains "  ...what just landed, with its files" "$fp" "b (y.txt)"
 assert_contains "  ...and that the tests are not its to change" "$fp" "any change"
 assert_contains "it is journaled as fixed, with what the worker changed" "$(journal)" '"result":"fixed","cmd":"bash tests/same.sh","files":"y.txt"'
 assert_contains "  ...and fa status says so" "$(status)" "check   fixed   \`bash tests/same.sh\`  a worker changed: y.txt"
-assert_eq "  ...but in place, uncommitted - this run commits nothing of its own" \
-  "$(git -C "$P" log --oneline | wc -l | tr -d ' ')" "1"
+# The run built on its own branch, so the two tasks and the fix are commits
+# there - and the run landed them on the branch it started from.
+assert_eq "  ...each task and the fix committed on the run's branch, and landed" \
+  "$(git -C "$P" log --oneline | wc -l | tr -d ' ')" "4"
+assert_contains "  ...the fix among them" "$(git -C "$P" log --format=%s)" "fa: fix the project check"
+assert_eq "  ...and your working directory has the fixed file" "$(cat "$P/y.txt" 2>/dev/null)" "1"
 
 # --- 4. a worker that cannot fix it ---------------------------------------------------
 project "verify: bash tests/same.sh"

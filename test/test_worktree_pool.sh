@@ -65,7 +65,7 @@ assert_eq "the task still completes correctly despite the corruption" \
 
 # --- 5. exactly one slot exists throughout - nothing accumulated -----------
 wt_count="$(git -C "$PROJECT_DIR" worktree list | wc -l)"
-assert_eq "still exactly one pool slot after four separate runs (main + pool-1)" "$wt_count" "2"
+assert_eq "still exactly one pool slot after four separate runs (main + run + pool-1)" "$wt_count" "3"
 
 # --- 6. `setup:` gives a fresh checkout what git does not carry, once -------
 # .deps is ignored by git, so a reset would normally remove it (clean -fdx).
@@ -79,18 +79,20 @@ SETUP_LOG="$(mktemp)"
 printf 'setup: echo ran >> %s && echo installed > .deps\n' "$SETUP_LOG" > "$PROJECT_DIR/.orch/config.yaml"
 out6="$(run_one fifth fifth.txt FIFTH)"
 assert_contains "a reused slot gets the setup when none ran there before" "$out6" "setup (pool-1):"
-assert_eq "  ...once" "$(grep -c ran "$SETUP_LOG")" "1"
+assert_contains "  ...and so does the run's own worktree, the run's other checkout" "$out6" "setup (run):"
+assert_eq "  ...once each" "$(grep -c ran "$SETUP_LOG")" "2"
 assert_true "  ...and it left its install in the slot" '[[ -f "$POOL1/.deps" ]]'
 assert_contains "  ...journaled as passed" "$(cat "$PROJECT_DIR/.orch/journal.ndjson")" \
   '"event":"setup","task":"-","where":"pool-1","result":"passed"'
 assert_eq "  ...and the task ran" "$(cat "${PROJECT_DIR}/fifth.txt" 2>/dev/null)" "FIFTH"
 out7="$(run_one sixth sixth.txt SIXTH)"
 assert_not_contains "the next task does not run it again" "$out7" "setup (pool-1):"
-assert_eq "  ...(still once)" "$(grep -c ran "$SETUP_LOG")" "1"
+assert_not_contains "  ...in neither checkout" "$out7" "setup (run):"
+assert_eq "  ...(still once each)" "$(grep -c ran "$SETUP_LOG")" "2"
 assert_true "  ...and the install survived the slot's reset" '[[ -f "$POOL1/.deps" ]]'
 printf 'setup: echo ran >> %s && echo v2 > .deps\n' "$SETUP_LOG" > "$PROJECT_DIR/.orch/config.yaml"
 out8="$(run_one seventh seventh.txt SEVENTH)"
-assert_eq "a changed setup line runs again" "$(grep -c ran "$SETUP_LOG")" "2"
+assert_eq "a changed setup line runs again, in both" "$(grep -c ran "$SETUP_LOG")" "4"
 assert_eq "  ...and its result replaces the old one" "$(cat "$POOL1/.deps" 2>/dev/null)" "v2"
 printf 'setup: exit 3\n' > "$PROJECT_DIR/.orch/config.yaml"
 out9="$(run_one eighth eighth.txt EIGHTH)"

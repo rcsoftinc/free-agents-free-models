@@ -54,10 +54,15 @@ buckets, nothing else.
   registry records `identified` and `examined_agents` for exactly this reason: a
   credential that reached no free model yields no bucket, and would otherwise
   read as "new" on every single run.
-- **Push mode leaves your working directory alone, never forces, and merges
-  only checked work.** The run builds in its own worktree on its own branch;
-  pushes are plain; `automerge` needs CI passing, or - with no CI at all - the
-  project check. Workers never push; fa does, after the run.
+- **A run leaves your working directory alone until it lands.** In a git
+  project every run (and every `fa run`) builds in its own worktree on its own
+  branch, from the last commit; the project check runs there, on what lands.
+  Landing is the one write to your directory, and only through git: a
+  fast-forward, or a merge `merge-tree` says is clean - never over a change of
+  yours, never on a branch you switched away from, never after a failed check.
+  What cannot land stays on its branch with the reason. Push mode instead
+  pushes plainly, never forced; `automerge` needs CI passing, or - with no CI
+  at all - the project check. Workers never push; fa does, after the run.
 - **A journal belongs to one plan.** Plans name tasks with short slugs, so a
   new plan's `api` would read as done because an old plan had one: `orch run`
   on a different plan moves the journal to `.orch/history/` first. `resume`

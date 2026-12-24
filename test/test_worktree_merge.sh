@@ -77,8 +77,9 @@ assert_eq "fa commits as the project's own identity, adding no contributor" \
 # sequentially-run dependency pair (b waits on a) only ever needs ONE lane,
 # so exactly one pool slot should exist: main + pool-1, task b reusing what
 # task a returned rather than a second slot being created for it.
+# (Plus the run's own worktree, where the slots' work is merged: main + run.)
 wt_count="$(git -C "$PROJECT_DIR" worktree list | wc -l)"
-assert_eq "exactly one pool slot was created (main + pool-1), reused not duplicated" "$wt_count" "2"
+assert_eq "exactly one pool slot was created (main + run + pool-1), reused not duplicated" "$wt_count" "3"
 assert_not_contains "throwaway per-task branches are gone (there never was one)" \
   "$(git -C "$PROJECT_DIR" branch)" "fa-task-"
 assert_contains "the persistent pool branch exists" \
@@ -130,8 +131,8 @@ assert_true "neither commit was lost under the merge lock (got ${commit_count2},
 # pool slots (flock prevents both from acquiring the same one) - proving
 # the reuse mechanism does not accidentally serialize genuine parallelism.
 wt_count2="$(git -C "$PROJECT2" worktree list | wc -l)"
-assert_eq "two concurrent tasks claimed two distinct pool slots (main + pool-1 + pool-2)" \
-  "$wt_count2" "3"
+assert_eq "two concurrent tasks claimed two distinct pool slots (main + run + pool-1 + pool-2)" \
+  "$wt_count2" "4"
 assert_eq "both slots were created fresh, never colliding on one" \
   "$(grep -c 'created fresh' "${PROJECT2}/out.log" 2>/dev/null || echo 0)" "2"
 

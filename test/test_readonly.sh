@@ -140,9 +140,21 @@ orch_project '{"id":"t","prompt":"p","deps":[],"files":["src/a.txt"],"category":
 FAKE_CALL1='printf "exit 0\n" > tests/check.sh; echo a > src/a.txt; echo b > src/b.txt' orch
 assert_contains "orch puts back a read-only file and journals it" "$(journal)" '"event":"protected","task":"t","files":"tests/check.sh"'
 assert_contains "  ...which fa status shows" "$(status)" "t: read-only files it changed were put back: tests/check.sh"
-assert_contains "a file changed in place without being declared is reported" \
+# The run builds on its own branch: a file the task did not declare is not
+# committed there, so it never lands - and it is put back, so the project check
+# does not pass on a change that will not land.
+assert_contains "a file changed on the run's branch without being declared is reported" \
+  "$(journal)" '"event":"undeclared","task":"t","files":"src/b.txt","fate":"dropped, not committed"'
+assert_contains "  ...in fa status too" "$(status)" "t: changed files it did not declare (dropped, not committed; patch: .orch/results/t.undeclared.patch): src/b.txt"
+assert_true "  ...it did not reach your working directory" '[[ ! -e "$P/src/b.txt" ]]'
+assert_true "  ...nor stayed in the run's copy" '[[ ! -e "$P/.orch/worktrees/run/src/b.txt" ]]'
+assert_contains "  ...but survives as a patch" "$(cat "$P/.orch/results/t.undeclared.patch" 2>/dev/null)" "+b"
+assert_eq "  ...while the declared file landed" "$(cat "$P/src/a.txt" 2>/dev/null)" "a"
+# In place (FA_IN_PLACE=1, or a project without git) it stays where it was written.
+orch_project '{"id":"t","prompt":"p","deps":[],"files":["src/a.txt"],"category":"coding"}'
+FAKE_CALL1='echo a > src/a.txt; echo b > src/b.txt' FA_IN_PLACE=1 orch
+assert_contains "in place, an undeclared file is reported as kept" \
   "$(journal)" '"event":"undeclared","task":"t","files":"src/b.txt","fate":"kept, in the project"'
-assert_contains "  ...in fa status too" "$(status)" "t: changed files it did not declare (kept, in the project): src/b.txt"
 
 orch_project '{"id":"t","prompt":"p","deps":[],"files":["src/a.txt"],"category":"coding"}'
 FAKE_CALL1='echo a > src/a.txt; echo b > src/b.txt' orch --isolate

@@ -18,6 +18,7 @@ set -euo pipefail
 #     orch.sh run TASKS.json [--max-parallel N] [--dry-run] [--validate] [--isolate]
 #     orch.sh resume [--max-parallel N] [--dry-run] [--validate] [--isolate]     re-dispatch whatever is unfinished
 #     orch.sh status                   progress from the journal
+#     orch.sh solo RUN.SH-ARGS...      one prompt in its own copy (fa run)
 #
 #   TASKS.json:
 #     { "tasks": [
@@ -65,9 +66,9 @@ RESULTS="${ORCH_DIR}/results"
 HANDOFFS="${ORCH_DIR}/handoffs"
 TASKS_FILE="${ORCH_DIR}/tasks.json"
 
-# Where a run's work lands. The project itself - except in push mode, where
-# the run builds on its own branch in its own worktree (push_setup), so the
-# working directory you are in is never switched or touched.
+# Where a run builds: in a git project its own worktree on its own branch
+# (run_setup), so the working directory you are in is never switched or
+# written to until the run lands; otherwise the project itself.
 WORK="$PROJECT"
 
 MAX_PARALLEL=""
@@ -592,24 +593,26 @@ wt_slot_setup() { # $1=dir $2=slot $3=fresh|reused
 
 # `setup:` in .orch/config.yaml: one command (bash -c) that gives a fresh
 # checkout what git does not carry - npm ci, pip install, a generated file.
-# Run where a checkout is new: a pool slot (wt_slot_setup above) and push
-# mode's run worktree (push_setup). Output in .orch/results/_setup-<where>.log.
+# Run where a checkout is new: a pool slot (wt_slot_setup above), the run's
+# own worktree (run_worktree) and a solo slot (solo_prepare). Output in
+# .orch/results/_setup-<where>.log.
 # A failure is said and journaled, and the checkout is still used: a docs
 # task may not need the install, and the verify of one that does will say.
-worktree_setup() { # $1=dir $2=where (pool-N | run) -> 0 unless the command failed
+worktree_setup() { # $1=dir $2=where (pool-N | run | solo-N) -> 0 unless the command failed
   local dir="$1" where="$2" cmd t="${FA_SETUP_TIMEOUT:-1800}" rc=0 logf
   cmd="$(project_setting setup)"
   [[ -n "$cmd" ]] || return 0
   mkdir -p "$RESULTS"; logf="${RESULTS}/_setup-${where}.log"
   log "setup (${where}): \`${cmd}\`"
   ( cd "$dir" && timeout_no_tty "$t" bash -c "$cmd" ) >"$logf" 2>&1 || rc=$?
+  # A solo slot belongs to no plan, so to no plan's journal.
   if [[ $rc -eq 0 ]]; then
-    journal setup - "where=${where}" "result=passed" "cmd=${cmd}"
+    [[ "$where" == solo-* ]] || journal setup - "where=${where}" "result=passed" "cmd=${cmd}"
     return 0
   fi
   local why="exited ${rc}"; [[ $rc -eq 124 ]] && why="was cut off after ${t}s"
   log "WARNING: setup (${where}) FAILED: it ${why} - output in ${logf#"${PROJECT}"/}; a task there may fail for that reason, not its own"
-  journal setup - "where=${where}" "result=failed" "cmd=${cmd}" "rc=${rc}"
+  [[ "$where" == solo-* ]] || journal setup - "where=${where}" "result=failed" "cmd=${cmd}" "rc=${rc}"
   return 1
 }
 
@@ -640,6 +643,22 @@ undeclared_changes() { # $1=dir $2=dirty_state before $3=task -> paths, one per 
         if grep -qxF -- "$f" <<<"$declared"; then continue; fi
         printf '%s\n' "$f"
       done
+  return 0
+}
+
+revert_paths() { # $1=dir, rest=paths -> each back to its last commit, or gone if it has none
+  local dir="$1" f others; shift
+  others="$(jq -r '.tasks[] | (.files // [])[]' "$TASKS_FILE" 2>/dev/null | sed 's#^\(\./\)*##' | sort -u)"
+  for f in "$@"; do
+    [[ -z "$f" ]] && continue
+    grep -qxF -- "$f" <<<"$others" && continue
+    git -C "$dir" reset -q -- "$f" >/dev/null 2>&1 || true
+    if git -C "$dir" cat-file -e "HEAD:${f}" 2>/dev/null; then
+      git -C "$dir" checkout -q HEAD -- "$f" >/dev/null 2>&1 || true
+    else
+      rm -f -- "${dir}/${f}"
+    fi
+  done
   return 0
 }
 
@@ -759,16 +778,21 @@ run_task() { # $1=task id ; runs in a subshell as a background job
   undeclared="$(undeclared_changes "$workdir" "$before_dirty" "$id")"
   if [[ -n "$undeclared" ]]; then
     if [[ -n "$wt_slot" || "$WORK" != "$PROJECT" ]]; then
-      # Push mode commits only declared files, so in place there too they
-      # stay off the branch that gets pushed.
+      # Only declared files are committed on the run's branch, so the rest
+      # never lands.
       fate="dropped, not merged"
-      [[ -z "$wt_slot" ]] && fate="not committed, so not pushed"
+      [[ -z "$wt_slot" ]] && fate="dropped, not committed"
       # Kept as a patch, in case it was a line the task really needed:
       # git apply .orch/results/<id>.undeclared.patch
       patch="${RESULTS}/${id}.undeclared.patch"
       mapfile -t _u <<<"$undeclared"
       git -C "$workdir" add -N -- "${_u[@]}" >/dev/null 2>&1
       git -C "$workdir" diff -- "${_u[@]}" > "$patch" 2>/dev/null
+      # On the run's branch itself, also put back: the next task and the
+      # project check would otherwise run against a change that will not land.
+      # Not a file another task of the plan declares - that one is its work,
+      # perhaps in progress beside this task.
+      [[ -z "$wt_slot" ]] && revert_paths "$workdir" "${_u[@]}"
     else
       fate="kept, in the project"
     fi
@@ -874,9 +898,8 @@ run_task() { # $1=task id ; runs in a subshell as a background job
       # anymore.
       wt_pool_release
     elif [[ "$WORK" != "$PROJECT" ]]; then
-      # Push mode, in place: the task wrote straight onto the run's branch, and
-      # only a commit puts its work on what gets pushed - its declared files,
-      # as a worktree merge would.
+      # On the run's branch itself: only a commit puts the task's work on what
+      # lands (or is pushed) - its declared files, as a worktree merge would.
       local landed=()
       while IFS= read -r f; do
         if [[ -n "$f" && -e "${WORK}/${f}" ]]; then landed+=("$f"); fi
@@ -943,6 +966,16 @@ plan_turnover() {
                         <(task_ids | sort -u))" || true
     fi
     if [[ -n "$last" || -n "$stray" ]]; then
+      # The last plan's work that never landed stays on its branch - said, so
+      # a new plan does not quietly bury it.
+      local unlanded
+      unlanded="$(jq -rs '([.[] | select(.event == "branch")] | last) as $b
+        | if $b == null or ($b.mode // "push") == "push" then empty
+          elif any(.[]; .event == "landed" and .branch == $b.branch) then empty
+          else $b.branch end' "$JOURNAL" 2>/dev/null)" || true
+      if [[ -n "$unlanded" ]] && git -C "$PROJECT" show-ref --verify -q "refs/heads/${unlanded}" 2>/dev/null; then
+        log "the last plan's work never landed: it stays on ${unlanded} - git merge ${unlanded} to take it, git branch -D ${unlanded} to drop it"
+      fi
       mkdir -p "${ORCH_DIR}/history"
       mv "$JOURNAL" "${ORCH_DIR}/history/journal-$(date -u +%Y%m%d-%H%M%S).ndjson"
       log "a new plan: the last one's run record is in .orch/history/, and this run starts fresh"
@@ -1136,18 +1169,21 @@ to them is undone."
   return 1
 }
 
-# -------------------------------------------------------------- push mode --
-# mode: push. A run's work goes onto a new branch, fa/<time>, built in its own
-# worktree (.orch/worktrees/run) so your working directory is never switched
-# or touched. Every task's declared files are committed there; at the end the
-# branch is pushed (never forced), a pull request is opened, and fa waits for
-# what GitHub reports on it - each failing check goes to a worker with its log,
-# a bounded number of times. `automerge: true` then merges it, but only work
-# something actually checked. A plan keeps its branch, and its pull request,
-# while that is open; a new plan starts a new one.
-PUSH_BRANCH=""; PUSH_BASE=""; PUSH_FROM=""; PUSHED_SHA=""
+# ---------------------------------------------------------- the run's copy --
+# Every run in a git project builds on its own branch, fa/<time>, in its own
+# worktree (.orch/worktrees/run), from the last commit of the branch you have
+# checked out. Your working directory is never switched or written to while
+# the run is on: you, or the coordinator, can keep working there. Every task's
+# declared files are committed on the run's branch, the project check runs
+# there - on exactly what will land - and at the end the run's work is taken to
+# you: in push mode as a pull request (push_finish), otherwise by land_run,
+# into the branch the run started from.
+#
+# Without git (or with no commit yet, or FA_IN_PLACE=1) there is nothing to
+# branch from, and the run works in your directory itself, as it always did.
+RUN_BRANCH=""; RUN_BASE=""; RUN_FROM=""; PUSHED_SHA=""; RUN_IN_PLACE=0; SOLO=0
 
-push_setup() {
+push_preflight() {
   git -C "$PROJECT" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
     || die "mode: push needs the project to be a git repository"
   git -C "$PROJECT" remote get-url origin >/dev/null 2>&1 \
@@ -1161,75 +1197,150 @@ push_setup() {
   if [[ "$origin_url" =~ $re ]]; then
     export GH_REPO="${BASH_REMATCH[1]}/${BASH_REMATCH[2]%.git}"
   fi
+}
+
+run_setup() { # $1=mode
+  local mode="$1" why
+  if [[ "$mode" == push ]]; then
+    push_preflight
+  else
+    why="$(in_place_reason "$PROJECT")"
+    if [[ -n "$why" ]]; then
+      RUN_IN_PLACE=1
+      log "in place: the workers change your working directory itself - ${why}"
+      return 0
+    fi
+  fi
   local dir="${WT_POOL_DIR}/run" last b url state=""
   mkdir -p "$WT_POOL_DIR"
   # A plan keeps its branch. The journal belongs to one plan (a new plan puts
-  # it aside - plan_turnover), so its latest branch is this plan's: continue
-  # it - on a resume, or the same plan run again - while its pull request is
-  # open. Merged or closed, by fa or on GitHub, the next run starts anew.
+  # it aside - plan_turnover), so its latest branch is this plan's: continue it
+  # - on a resume, or the same plan run again - while its work is still on it:
+  # in push mode while its pull request is open, otherwise until it has landed.
   last="$(jq -c 'select(.event=="branch")' "$JOURNAL" 2>/dev/null | tail -1)" || true
   b="$(jq -r '.branch // empty' <<<"${last:-null}" 2>/dev/null)" || true
   if [[ -n "$b" ]]; then
-    url="$(jq -rs --arg b "$b" '[.[] | select(.event=="pr" and .branch==$b)] | last | .url // empty' \
-           "$JOURNAL" 2>/dev/null)" || true
-    if [[ -n "$url" ]]; then
-      if grep -qF "\"event\":\"merged\",\"task\":\"-\",\"url\":\"${url}\"" "$JOURNAL" 2>/dev/null; then
-        state=MERGED
-      else
-        state="$( (cd / && gh pr view "$url" --json state -q .state) 2>/dev/null)" || true
+    if [[ "$mode" == push ]]; then
+      url="$(jq -rs --arg b "$b" '[.[] | select(.event=="pr" and .branch==$b)] | last | .url // empty' \
+             "$JOURNAL" 2>/dev/null)" || true
+      if [[ -n "$url" ]]; then
+        if grep -qF "\"event\":\"merged\",\"task\":\"-\",\"url\":\"${url}\"" "$JOURNAL" 2>/dev/null; then
+          state=MERGED
+        else
+          state="$( (cd / && gh pr view "$url" --json state -q .state) 2>/dev/null)" || true
+        fi
       fi
+    elif jq -e --arg b "$b" 'select(.event=="landed" and .branch==$b)' "$JOURNAL" >/dev/null 2>&1 \
+         || ! git -C "$PROJECT" show-ref --verify -q "refs/heads/${b}"; then
+      state=LANDED
     fi
     if [[ "$state" == MERGED || "$state" == CLOSED ]]; then
       log "push mode: ${b}'s pull request is ${state,,} - starting a new branch"
+    elif [[ "$state" == LANDED ]]; then
+      log "${b} has landed - starting a new branch"
     elif [[ -e "${dir}/.git" ]] \
          && [[ "$(git -C "$dir" symbolic-ref --short -q HEAD 2>/dev/null)" == "$b" ]]; then
-      PUSH_BRANCH="$b"
-      PUSH_BASE="$(jq -r '.base' <<<"$last")"; PUSH_FROM="$(jq -r '.from' <<<"$last")"
+      RUN_BRANCH="$b"
+      RUN_BASE="$(jq -r '.base' <<<"$last")"; RUN_FROM="$(jq -r '.from' <<<"$last")"
       WORK="$dir"
-      log "push mode: continuing ${PUSH_BRANCH}${url:+ and ${url}}"
+      log "continuing ${RUN_BRANCH}${url:+ and ${url}}, in ${dir#"${PROJECT}"/}"
       return 0
     else
-      log "WARNING: push mode: ${b} cannot be continued - its worktree is gone or on another branch; starting a new branch, without the work of tasks already done (that stays on ${b})"
+      log "WARNING: ${b} cannot be continued - its worktree is gone or on another branch; starting a new branch, without the work of tasks already done (that stays on ${b})"
     fi
   fi
-  PUSH_BASE="$(project_setting base)"; PUSH_BASE="${PUSH_BASE%%[[:space:]]#*}"
-  if [[ -z "$PUSH_BASE" ]]; then
-    PUSH_BASE="$(git -C "$PROJECT" symbolic-ref --short -q HEAD 2>/dev/null)" || true
+  RUN_BASE="$(project_setting base)"; RUN_BASE="${RUN_BASE%%[[:space:]]#*}"
+  if [[ "$mode" != push || -z "$RUN_BASE" ]]; then
+    RUN_BASE="$(git -C "$PROJECT" symbolic-ref --short -q HEAD 2>/dev/null)" || true
   fi
-  [[ -n "$PUSH_BASE" ]] \
-    || die "mode: push needs a branch checked out, or base: <branch> in .orch/config.yaml"
-  PUSH_FROM="$(git -C "$PROJECT" rev-parse -q --verify HEAD 2>/dev/null)" \
+  if [[ -z "$RUN_BASE" ]]; then
+    [[ "$mode" == push ]] \
+      && die "mode: push needs a branch checked out, or base: <branch> in .orch/config.yaml"
+    # A detached HEAD has no branch to land on: the work stays on the run's.
+    log "no branch is checked out (a detached HEAD): the run's work will stay on its own branch"
+  fi
+  RUN_FROM="$(git -C "$PROJECT" rev-parse -q --verify HEAD 2>/dev/null)" \
     || die "mode: push needs at least one commit to branch from"
-  local stamp i=1; stamp="fa/$(date -u +%Y%m%d-%H%M%S)"; PUSH_BRANCH="$stamp"
-  while git -C "$PROJECT" show-ref --verify -q "refs/heads/${PUSH_BRANCH}"; do
-    i=$((i + 1)); PUSH_BRANCH="${stamp}-${i}"
+  local stamp i=1; stamp="fa/$(date -u +%Y%m%d-%H%M%S)"; RUN_BRANCH="$stamp"
+  while git -C "$PROJECT" show-ref --verify -q "refs/heads/${RUN_BRANCH}"; do
+    i=$((i + 1)); RUN_BRANCH="${stamp}-${i}"
   done
-  # The previous run's worktree goes; its branch, and every commit on it, stays.
+  run_worktree "$dir" || die "could not create the run's worktree at ${dir} - FA_IN_PLACE=1 runs in your directory instead"
+  WORK="$dir"
+  journal branch - "branch=${RUN_BRANCH}" "base=${RUN_BASE}" "from=${RUN_FROM}" "mode=${mode}"
+  log "building on a new branch, ${RUN_BRANCH}, from ${RUN_BASE:-a detached HEAD} at ${RUN_FROM:0:7} - in ${dir#"${PROJECT}"/}, not in your working directory"
+  dirty_note
+}
+
+# The run's worktree, on the new branch at RUN_FROM. The one the last run used
+# is reset and reused - a fresh checkout of every file, and the setup again
+# (npm ci), on every run would cost more than the run's first task - and made
+# anew when it will not reset. The last run's branch, and every commit on it,
+# stays either way.
+run_worktree() { # $1=dir -> 0 when it is ready
+  local dir="$1" clean=-fdx marker="${WT_POOL_DIR}/.run.setup" want
+  want="$(project_setting setup | md5sum | cut -d' ' -f1)"
+  [[ -n "$(project_setting setup)" ]] && clean=-fd
+  if [[ -e "${dir}/.git" ]] \
+     && git -C "$dir" reset -q --hard >/dev/null 2>&1 \
+     && git -C "$dir" clean -q "$clean" >/dev/null 2>&1 \
+     && git -C "$dir" checkout -q -b "$RUN_BRANCH" "$RUN_FROM" >/dev/null 2>&1; then
+    if [[ "$(cat "$marker" 2>/dev/null)" != "$want" ]]; then
+      if worktree_setup "$dir" run; then printf '%s' "$want" > "$marker"; else rm -f "$marker"; fi
+    fi
+    return 0
+  fi
   if [[ -e "$dir" ]]; then
     git -C "$PROJECT" worktree remove --force "$dir" >/dev/null 2>&1 || rm -rf "$dir"
-    git -C "$PROJECT" worktree prune >/dev/null 2>&1 || true
   fi
-  git -C "$PROJECT" worktree add -q -b "$PUSH_BRANCH" "$dir" "$PUSH_FROM" >/dev/null 2>&1 \
-    || die "mode: push could not create the run's worktree at ${dir}"
-  WORK="$dir"
-  journal branch - "branch=${PUSH_BRANCH}" "base=${PUSH_BASE}" "from=${PUSH_FROM}"
-  worktree_setup "$dir" run || true
-  log "push mode: building on a new branch, ${PUSH_BRANCH}, from ${PUSH_BASE} at ${PUSH_FROM:0:7} - in ${dir#"${PROJECT}"/}, not in your working directory"
+  git -C "$PROJECT" worktree prune >/dev/null 2>&1 || true
+  git -C "$PROJECT" worktree add -q -b "$RUN_BRANCH" "$dir" "$RUN_FROM" >/dev/null 2>&1 || return 1
+  if worktree_setup "$dir" run; then printf '%s' "$want" > "$marker"; else rm -f "$marker"; fi
+  return 0
 }
+
+# What you have not committed stays yours, and the workers do not see it: they
+# start from the last commit. Said once, at the start - and by name for a file
+# a task will write or read, where it matters.
+dirty_note() {
+  local dirty named f
+  dirty="$(git -C "$PROJECT" status --porcelain --untracked-files=all 2>/dev/null \
+           | cut -c4- | sed 's/.* -> //' | grep -v '^\.orch/' || true)"
+  [[ -n "$dirty" ]] || return 0
+  named="$(jq -r '.tasks[] | ((.files // []) + (.read // []))[]' "$TASKS_FILE" 2>/dev/null \
+           | sed 's#^\(\./\)*##; s#/*$##' | sort -u)"
+  log "your working directory has $(grep -c . <<<"$dirty") uncommitted change(s): they stay yours, and the workers do not see them - they start from ${RUN_FROM:0:7}"
+  while IFS= read -r f; do
+    [[ -z "$f" ]] && continue
+    # Named itself, or inside a folder a task names.
+    if awk -v f="$f" '$0 != "" && ($0 == f || index(f, $0 "/") == 1) {hit = 1} END {exit !hit}' <<<"$named"; then
+      log "  ${f}: a task writes or reads it - its worker sees the committed version, and landing will stop if you both change it"
+    fi
+  done <<<"$dirty"
+  return 0
+}
+
+# -------------------------------------------------------------- push mode --
+# mode: push. The run's branch (run_setup) is pushed (never forced), a pull
+# request is opened, and fa waits for what GitHub reports on it - each failing
+# check goes to a worker with its log, a bounded number of times.
+# `automerge: true` then merges it, but only work something actually checked.
+# A plan keeps its branch, and its pull request, while that is open; a new plan
+# starts a new one.
 
 push_branch() {
   local sha out
   sha="$(git -C "$WORK" rev-parse HEAD)"
   # Never forced: a branch someone else also pushed to is theirs to reconcile.
   # No terminal prompt either - a background job would wait on it forever.
-  if ! out="$(GIT_TERMINAL_PROMPT=0 git -C "$WORK" push -q origin "HEAD:refs/heads/${PUSH_BRANCH}" 2>&1)"; then
-    journal push_failed - "branch=${PUSH_BRANCH}" "error=$(printf '%s' "$out" | tail -3 | tr '\n' ' ')"
+  if ! out="$(GIT_TERMINAL_PROMPT=0 git -C "$WORK" push -q origin "HEAD:refs/heads/${RUN_BRANCH}" 2>&1)"; then
+    journal push_failed - "branch=${RUN_BRANCH}" "error=$(printf '%s' "$out" | tail -3 | tr '\n' ' ')"
     log "push mode: push FAILED: ${out}"
     return 1
   fi
   PUSHED_SHA="$sha"
-  journal pushed - "branch=${PUSH_BRANCH}" "sha=${sha}"
-  log "pushed ${PUSH_BRANCH} (${sha:0:7})"
+  journal pushed - "branch=${RUN_BRANCH}" "sha=${sha}"
+  log "pushed ${RUN_BRANCH} (${sha:0:7})"
 }
 
 pr_open() { # $1=ids -> prints the pull request's URL
@@ -1251,19 +1362,19 @@ pr_open() { # $1=ids -> prints the pull request's URL
       *)      printf -- '- No project check is set (`verify:` in .orch/config.yaml).\n' ;;
     esac
     printf '\nBuilt by fa on `%s`, from `%s` at %s. Each task ran on a free model; its declared files are what landed.\n' \
-      "$PUSH_BRANCH" "$PUSH_BASE" "${PUSH_FROM:0:7}"
+      "$RUN_BRANCH" "$RUN_BASE" "${RUN_FROM:0:7}"
   } > "$body"
   title="fa: $(printf '%s' "$1" | sed '/^$/d' | tr '\n' ' ' | sed 's/ $//; s/ /, /g' | cut -c1-70)"
   if [[ "$CHECK_RESULT" == "failed" ]]; then draft=(--draft); fi
-  if ! out="$(cd "$WORK" && gh pr create --head "$PUSH_BRANCH" --base "$PUSH_BASE" \
+  if ! out="$(cd "$WORK" && gh pr create --head "$RUN_BRANCH" --base "$RUN_BASE" \
                 --title "$title" --body-file "$body" "${draft[@]}" 2>&1)"; then
-    journal pr_failed - "branch=${PUSH_BRANCH}" "error=$(printf '%s' "$out" | tail -3 | tr '\n' ' ')"
+    journal pr_failed - "branch=${RUN_BRANCH}" "error=$(printf '%s' "$out" | tail -3 | tr '\n' ' ')"
     log "push mode: could not open a pull request: ${out}"
     return 1
   fi
   url="$(grep -oE 'https?://[^[:space:]]+/pull/[0-9]+' <<<"$out" | tail -1)" || true
   [[ -n "$url" ]] || { log "push mode: gh opened no pull request it could name: ${out}"; return 1; }
-  journal pr - "branch=${PUSH_BRANCH}" "url=${url}"
+  journal pr - "branch=${RUN_BRANCH}" "url=${url}"
   log "opened ${url}${draft[*]:+ (draft)}"
   printf '%s' "$url"
 }
@@ -1364,25 +1475,25 @@ pr_merge() { # $1=url
 }
 
 push_finish() { # -> 0 when the work is pushed and nothing reported on it failed
-  if [[ "$(git -C "$WORK" rev-list --count "${PUSH_FROM}..HEAD" 2>/dev/null || echo 0)" -eq 0 ]]; then
-    log "push mode: nothing was committed on ${PUSH_BRANCH} - nothing to push"
+  if [[ "$(git -C "$WORK" rev-list --count "${RUN_FROM}..HEAD" 2>/dev/null || echo 0)" -eq 0 ]]; then
+    log "push mode: nothing was committed on ${RUN_BRANCH} - nothing to push"
     return 0
   fi
   # The same plan run again with nothing new: the branch is as pushed, and CI
   # has already had its say on that commit.
   local last_sha last_ci
-  last_sha="$(jq -rs --arg b "$PUSH_BRANCH" '[.[] | select(.event=="pushed" and .branch==$b)] | last | .sha // empty' \
+  last_sha="$(jq -rs --arg b "$RUN_BRANCH" '[.[] | select(.event=="pushed" and .branch==$b)] | last | .sha // empty' \
               "$JOURNAL" 2>/dev/null)" || true
   if [[ -n "$last_sha" && "$(git -C "$WORK" rev-parse HEAD)" == "$last_sha" ]]; then
     last_ci="$(jq -rs --arg s "$last_sha" '[.[] | select(.event=="ci" and .sha==$s)] | last | .result // empty' \
                "$JOURNAL" 2>/dev/null)" || true
-    log "push mode: nothing new on ${PUSH_BRANCH} since ${last_sha:0:7} was pushed${last_ci:+ (CI: ${last_ci})}"
+    log "push mode: nothing new on ${RUN_BRANCH} since ${last_sha:0:7} was pushed${last_ci:+ (CI: ${last_ci})}"
     [[ "$last_ci" != failed && "$last_ci" != timeout ]]
     return
   fi
   push_branch || return 1
   local url
-  url="$(jq -rs --arg b "$PUSH_BRANCH" '[.[] | select(.event=="pr" and .branch==$b)] | last | .url // empty' \
+  url="$(jq -rs --arg b "$RUN_BRANCH" '[.[] | select(.event=="pr" and .branch==$b)] | last | .url // empty' \
          "$JOURNAL" 2>/dev/null)" || true
   if [[ -n "$url" ]]; then
     log "pull request: ${url} (updated)"
@@ -1421,6 +1532,106 @@ push_finish() { # -> 0 when the work is pushed and nothing reported on it failed
     fi
   fi
   [[ "$result" == passed || "$result" == none ]]
+}
+
+# ---------------------------------------------------------------- landing --
+# The run's work, taken into the branch it started from, in your working
+# directory - the one moment fa writes there, and only through git, which
+# refuses rather than overwrite a change of yours:
+#   - a fast-forward when that branch has not moved since the run began;
+#   - otherwise a merge commit, but only when git says the two merge cleanly
+#     (merge-tree, before anything is touched).
+# Anything else leaves the work on the run's branch, says why, and gives the
+# command that takes it. It is not lost and nothing of yours is changed: the
+# branch is there to merge, review or delete. Landed, the branch is deleted -
+# its commits are in yours.
+LAND_RESULT=""   # landed | left | empty when there was nothing to land
+land_run() { # -> 0 when the work landed, or there was nothing to land
+  [[ -n "$RUN_BRANCH" ]] || return 0
+  local n tip
+  tip="$(git -C "$WORK" rev-parse HEAD 2>/dev/null)" || return 0
+  n="$(git -C "$WORK" rev-list --count "${RUN_FROM}..${tip}" 2>/dev/null || echo 0)"
+  if [[ "$n" -eq 0 ]]; then
+    log "nothing was committed on ${RUN_BRANCH} - nothing to land"
+    retire_run_branch
+    return 0
+  fi
+  local check="$CHECK_RESULT"
+  # A run that checked nothing new (a resume with nothing left to do) goes by
+  # the last check this branch had: a failed one still holds it back.
+  if [[ -z "$check" && $SOLO -eq 0 ]]; then
+    check="$(jq -rs '[.[] | select(.event=="project_check")] | last | .result // empty' \
+             "$JOURNAL" 2>/dev/null)" || true
+  fi
+  local why="" cur
+  cur="$(git -C "$PROJECT" symbolic-ref --short -q HEAD 2>/dev/null)" || true
+  local gitdir; gitdir="$(git -C "$PROJECT" rev-parse --absolute-git-dir 2>/dev/null)" || true
+  if [[ "$check" == failed ]]; then
+    why="the project check fails on it"
+  elif [[ -z "$RUN_BASE" ]]; then
+    why="the run started on a detached HEAD, so there is no branch to land on"
+  elif [[ "$cur" != "$RUN_BASE" ]]; then
+    why="your working directory is on ${cur:-a detached HEAD} now, not on ${RUN_BASE}, the branch the run started from"
+  elif [[ -e "${gitdir}/MERGE_HEAD" || -e "${gitdir}/CHERRY_PICK_HEAD" || -e "${gitdir}/REVERT_HEAD" \
+          || -d "${gitdir}/rebase-merge" || -d "${gitdir}/rebase-apply" ]]; then
+    why="a merge, rebase or cherry-pick is in progress in your working directory"
+  fi
+  local out="" how="" lrc=0
+  if [[ -z "$why" ]]; then
+    (
+      flock -w 60 9 || exit 3
+      if git -C "$PROJECT" merge-base --is-ancestor HEAD "$tip" 2>/dev/null; then
+        out="$(git -C "$PROJECT" merge -q --ff-only "$tip" 2>&1)" && exit 0
+        printf '%s' "$out" > "${RESULTS}/_land.err"; exit 1
+      fi
+      # The branch moved while the run was on: merge, but only what git says
+      # merges cleanly. merge-tree decides in the object store, touching no file.
+      git -C "$PROJECT" merge-tree --write-tree HEAD "$tip" >/dev/null 2>&1 || exit 2
+      local name email
+      name="$(git -C "$PROJECT" config user.name 2>/dev/null || true)"
+      email="$(git -C "$PROJECT" config user.email 2>/dev/null || true)"
+      [[ -n "$name" && -n "$email" ]] || { name="free-agents"; email="free-agents@localhost"; }
+      if out="$(GIT_AUTHOR_NAME="$name" GIT_AUTHOR_EMAIL="$email" \
+                GIT_COMMITTER_NAME="$name" GIT_COMMITTER_EMAIL="$email" \
+                git -C "$PROJECT" merge -q --no-ff --no-edit -m "fa: land ${RUN_BRANCH}" "$tip" 2>&1)"; then
+        exit 4
+      fi
+      # Refused: git stops before it writes anything when a change of yours is
+      # in the way. Should it have started, it is put back as it was.
+      [[ -e "${gitdir}/MERGE_HEAD" ]] && git -C "$PROJECT" merge --abort >/dev/null 2>&1
+      printf '%s' "$out" > "${RESULTS}/_land.err"; exit 1
+    ) 9>"${ORCH_DIR}/.land.lock" || lrc=$?
+    case $lrc in
+      0) how="fast-forward" ;;
+      4) how="merge" ;;
+      2) why="${RUN_BASE} moved while the run was on, and the two do not merge cleanly" ;;
+      3) why="another landing held the lock for a minute" ;;
+      *) why="git refused, to keep a change of yours: $(tr '\n' ' ' < "${RESULTS}/_land.err" 2>/dev/null | cut -c1-240)" ;;
+    esac
+  fi
+  if [[ -n "$how" ]]; then
+    LAND_RESULT=landed
+    [[ $SOLO -eq 1 ]] || journal landed - "branch=${RUN_BRANCH}" "base=${RUN_BASE}" "sha=${tip}" "how=${how}" "commits=${n}"
+    log "landed ${n} commit(s) from ${RUN_BRANCH} on ${RUN_BASE} (${how})"
+    retire_run_branch
+    return 0
+  fi
+  LAND_RESULT=left
+  [[ $SOLO -eq 1 ]] || journal land_skipped - "branch=${RUN_BRANCH}" "base=${RUN_BASE}" "reason=${why}"
+  log "NOT landed: the run's work is on ${RUN_BRANCH}, not on ${RUN_BASE:-your branch} - ${why}"
+  log "  to take it: git merge ${RUN_BRANCH}     to look first: git log -p ${RUN_FROM:0:7}..${RUN_BRANCH}"
+  return 1
+}
+
+# Done with the run's branch: the worktree lets go of it (and is kept, for the
+# next run to reuse), and the branch goes once nothing is only on it.
+retire_run_branch() {
+  git -C "$WORK" checkout -q --detach >/dev/null 2>&1 || true
+  if git -C "$PROJECT" merge-base --is-ancestor "$RUN_BRANCH" HEAD 2>/dev/null \
+     || [[ "$(git -C "$PROJECT" rev-list --count "${RUN_FROM}..${RUN_BRANCH}" 2>/dev/null)" == 0 ]]; then
+    git -C "$PROJECT" branch -q -D "$RUN_BRANCH" >/dev/null 2>&1 || true
+  fi
+  return 0
 }
 
 cmd_run() {
@@ -1474,15 +1685,16 @@ cmd_run() {
   fi
   
   local mode="$(project_mode)"
-  if [[ "$mode" == "push" && $DRY_RUN -eq 0 ]]; then push_setup; fi
+  if [[ $DRY_RUN -eq 0 ]]; then run_setup "$mode"; fi
   # A task told to read a file that will not be there is a spec error: said
   # now, before a single agent starts, not by a worker guessing at it.
-  local unreadable u; unreadable="$(read_problems "$TASKS_FILE" "$WORK")"
+  local unreadable u
+  unreadable="$(read_problems "$TASKS_FILE" "$WORK" "$([[ "$WORK" != "$PROJECT" ]] && echo "$PROJECT")")"
   if [[ -n "$unreadable" ]]; then
     while IFS= read -r u; do log "  $u"; done <<<"$unreadable"
     die "$(grep -c . <<<"$unreadable") \"read\" path(s) in $TASKS_FILE cannot be read - fix them, then run again"
   fi
-  log "project=$PROJECT  parallel=$width  mode=$mode  isolate=$ISOLATE${PUSH_BRANCH:+  branch=$PUSH_BRANCH}"
+  log "project=$PROJECT  parallel=$width  mode=$mode  isolate=$ISOLATE${RUN_BRANCH:+  branch=$RUN_BRANCH}"
 
   declare -A ATTEMPTS=() PIDS=() RUNNING=() LANEWAIT=()
   # Reconstruct the retry budget from the journal, so a resume after a crash
@@ -1669,7 +1881,8 @@ cmd_run() {
   local check_ok=0 push_ok=0
   if [[ $DRY_RUN -eq 0 ]]; then
     project_check || check_ok=1
-    if [[ -n "$PUSH_BRANCH" ]]; then push_finish || push_ok=1; fi
+    if [[ "$mode" == push ]]; then push_finish || push_ok=1
+    elif [[ -n "$RUN_BRANCH" ]]; then land_run || push_ok=1; fi
   fi
   # Surface anything the tool noticed about ITSELF during this run, so a real
   # project can feed a fix back rather than the observation dying with the run.
@@ -1684,6 +1897,108 @@ cmd_run() {
     log "review with: fa findings     file one with: fa findings --issue"
   fi
   [[ "$nfail" -eq 0 && $check_ok -eq 0 && $push_ok -eq 0 ]]
+}
+
+# ------------------------------------------------------------- one prompt --
+# `fa run "<prompt>"`: one worker and no task graph - and, in a git project,
+# its own copy too: a solo slot, .orch/worktrees/solo-N, at your last commit,
+# so it never writes beside what you have not committed and you can keep
+# working while it does. Its changes are committed there as one commit, with
+# the worker that wrote them, and land like a run's (land_run). A failed run
+# lands nothing: what it changed is kept as a patch. Several at once each take
+# a slot of their own. Without git, or with FA_IN_PLACE=1, it works in your
+# directory as before.
+cmd_solo() { # run.sh arguments
+  local ro=() g why
+  while IFS= read -r g; do [[ -n "$g" ]] && ro+=(--readonly "$g"); done \
+    < <(project_readonly_globs "$PROJECT")
+  why="$(in_place_reason "$PROJECT")"
+  if [[ -n "$why" ]]; then
+    [[ "$why" == FA_IN_PLACE=1 ]] || log "in place: the worker changes your working directory itself - ${why}"
+    exec "$RUN_SH" -w "$PROJECT" "${ro[@]}" "$@"
+  fi
+  SOLO=1
+  write_orch_gitignore
+  mkdir -p "$RESULTS"
+  local n slot=""
+  for ((n = 1; n <= ${FA_SOLO_SLOTS:-8}; n++)); do
+    if wt_pool_acquire "solo-${n}"; then slot="solo-${n}"; break; fi
+  done
+  [[ -n "$slot" ]] || die "all ${FA_SOLO_SLOTS:-8} solo slots are busy - wait for a run to end, or FA_IN_PLACE=1 to work in your directory"
+  RUN_BASE="$(git -C "$PROJECT" symbolic-ref --short -q HEAD 2>/dev/null)" || true
+  RUN_FROM="$(git -C "$PROJECT" rev-parse HEAD)"
+  local dir; dir="$(solo_prepare "$slot")" \
+    || die "could not prepare ${slot} at ${WT_POOL_DIR}/${slot} - FA_IN_PLACE=1 works in your directory instead"
+  WORK="$dir"
+  local stamp; stamp="$(date -u +%Y%m%d-%H%M%S)-${n}"
+  log "working in ${dir#"${PROJECT}"/}, from ${RUN_BASE:-a detached HEAD} at ${RUN_FROM:0:7} - not in your working directory"
+  local dirty; dirty="$(git -C "$PROJECT" status --porcelain --untracked-files=all 2>/dev/null | grep -vc ' \.orch/' || true)"
+  [[ "${dirty:-0}" -gt 0 ]] && log "your working directory has ${dirty} uncommitted change(s): they stay yours, and the worker does not see them"
+  # Its stderr goes on to you, as before, and to a file: the RUN-META line in
+  # it says which worker wrote the change.
+  local errf="${RESULTS}/run-${stamp}.err" rc=0
+  set +e
+  { "$RUN_SH" -w "$dir" "${ro[@]}" "$@" 2>&1 1>&3 3>&- | tee "$errf" >&2; } 3>&1
+  rc=${PIPESTATUS[0]}
+  set -e
+  local changes; changes="$(git -C "$dir" status --porcelain --untracked-files=all -- . ':(exclude).orch' 2>/dev/null || true)"
+  if [[ -z "$changes" ]]; then
+    [[ $rc -eq 0 ]] && log "the worker changed nothing - nothing to land"
+    wt_pool_release; return "$rc"
+  fi
+  if [[ $rc -ne 0 ]]; then
+    local patch="${RESULTS}/run-${stamp}.patch"
+    git -C "$dir" add -A -N -- . ':(exclude).orch' >/dev/null 2>&1 || true
+    git -C "$dir" diff -- . ':(exclude).orch' > "$patch" 2>/dev/null || true
+    log "the run failed, so nothing of it lands; what it changed is kept: git apply ${patch#"${PROJECT}"/}"
+    wt_pool_release; return "$rc"
+  fi
+  RUN_BRANCH="fa/run-${stamp}"
+  local who subject
+  who="$(sed -n 's/^---RUN-META--- //p' "$errf" | tail -1 \
+         | jq -r 'select(type == "object" and (.agent // "") != "")
+                  | if (.model // "") == "" then .agent else "\(.agent):\(.model)" end' 2>/dev/null || true)"
+  subject="$(solo_subject "$@")"
+  if ! { git -C "$dir" checkout -q -b "$RUN_BRANCH" >/dev/null 2>&1 \
+         && git -C "$dir" add -A -- . ':(exclude).orch' >/dev/null 2>&1 \
+         && fa_commit -q -m "fa: ${subject}" ${who:+-m "Assisted-by: ${who}"} >/dev/null 2>&1; }; then
+    local patch="${RESULTS}/run-${stamp}.patch"
+    git -C "$dir" diff --cached > "$patch" 2>/dev/null || true
+    log "WARNING: the worker's change could not be committed; it is kept: git apply ${patch#"${PROJECT}"/}"
+    wt_pool_release; return 1
+  fi
+  local lrc=0
+  land_run || lrc=1
+  wt_pool_release
+  return "$lrc"
+}
+
+# The commit's subject: the prompt's first line, cut short. A prompt read from
+# stdin ("-") is not known here.
+solo_subject() { # run.sh arguments
+  local last="${*: -1}"
+  [[ $# -gt 0 && "$last" != "-" && "$last" != -* ]] || { echo "run"; return 0; }
+  printf '%s' "$last" | head -1 | cut -c1-60 | sed 's/[[:space:]]*$//'
+}
+
+# A solo slot at RUN_FROM, detached: reused when it resets, made anew when it
+# will not. Its setup runs once, and again when the setup line changes.
+solo_prepare() { # $1=slot -> dir
+  local slot="$1" dir="${WT_POOL_DIR}/$1" clean=-fdx marker="${WT_POOL_DIR}/.$1.setup" want
+  want="$(project_setting setup | md5sum | cut -d' ' -f1)"
+  [[ -n "$(project_setting setup)" ]] && clean=-fd
+  if ! { [[ -e "${dir}/.git" ]] \
+         && git -C "$dir" reset -q --hard >/dev/null 2>&1 \
+         && git -C "$dir" checkout -q --detach "$RUN_FROM" >/dev/null 2>&1 \
+         && git -C "$dir" clean -q "$clean" >/dev/null 2>&1; }; then
+    rm -rf "$dir"; rm -f "$marker"
+    git -C "$PROJECT" worktree prune >/dev/null 2>&1 || true
+    git -C "$PROJECT" worktree add -q --detach "$dir" "$RUN_FROM" >/dev/null 2>&1 || return 1
+  fi
+  if [[ "$(cat "$marker" 2>/dev/null)" != "$want" ]]; then
+    if worktree_setup "$dir" "$slot" >&2; then printf '%s' "$want" > "$marker"; else rm -f "$marker"; fi
+  fi
+  printf '%s' "$dir"
 }
 
 cmd_status() {
@@ -1716,7 +2031,8 @@ cmd_status() {
   # A fresh checkout's setup that failed: tasks there may have failed for it.
   jq -r 'select(.event=="setup" and .result=="failed")
          | "  SETUP FAILED  (\(.where))  `\(.cmd)`  output: .orch/results/_setup-\(.where).log"' "$JOURNAL" | sort -u
-  # Push mode: the latest branch, its pull request, what CI said, the merge.
+  # The latest branch: in push mode its pull request, what CI said, the merge;
+  # otherwise whether it landed.
   jq -rs '. as $j
     | ([range(0; $j | length)] | map(select($j[.].event == "branch")) | last) as $i
     | if $i == null then empty else
@@ -1728,7 +2044,15 @@ cmd_status() {
         | ($a | map(select(.event == "pushed" or .event == "push_failed" or .event == "pr"
                            or .event == "pr_failed" or .event == "merged" or .event == "merge_failed"
                            or .event == "merge_skipped")) | last) as $last
-        | "  branch  \($b.branch) -> \($b.base)\(if $push then "  pushed \($push.sha[0:7])" else "  not pushed yet" end)",
+        | ($a | map(select(.event == "landed" or .event == "land_skipped")) | last) as $land
+        # A branch event from before runs landed belongs to push mode.
+        | if ($b.mode // "push") != "push" then
+          # Not push mode: the run built on its own branch, and landed - or not.
+          (if $land == null then "  branch  \($b.branch) from \(if ($b.base // "") == "" then "a detached HEAD" else $b.base end)  not landed yet"
+           elif $land.event == "landed" then "  landed  \($land.commits) commit(s) on \($land.base) (\($land.how)), from \($b.branch)"
+           else "  NOT LANDED  on \($b.branch): \($land.reason)  to take it: git merge \($b.branch)" end)
+          else
+          "  branch  \($b.branch) -> \($b.base)\(if $push then "  pushed \($push.sha[0:7])" else "  not pushed yet" end)",
           (if $pr then "  PR      \($pr.url)" else empty end),
           (if $ci == null then empty
            elif $ci.result == "failed" then "  CI FAILED  \($ci.checks)\(if $fixes > 0 then "  after \($fixes) fix round(s)" else "" end)"
@@ -1739,6 +2063,7 @@ cmd_status() {
            elif $last.event == "merge_skipped" then "  not merged: CI \($last.ci), project check \($last.check)"
            elif ($last.event // "" | test("_failed$")) then "  PUSH ERROR  \($last.event): \($last.error // "")"
            else empty end)
+          end
       end' "$JOURNAL" 2>/dev/null || true
   # Validation failures: distinct from build failures — the agent built
   # something that doesn't parse. Show them prominently.
@@ -1860,6 +2185,8 @@ EOF
 usage() { sed -n '6,/^$/p' "$0" >&2; exit 3; }
 
 CMD="${1:-}"; shift || true
+# `solo` takes run.sh's arguments as they are - none of them are orch.sh's.
+if [[ "$CMD" == solo ]]; then cmd_solo "$@"; exit $?; fi
 # Before the option loop: a positional after `run` is copied over tasks.json
 # right there, and a worker must not get even that far (common.sh).
 case "$CMD" in run|resume) refuse_if_worker "orch.sh $CMD" ;; esac

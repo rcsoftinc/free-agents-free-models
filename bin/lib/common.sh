@@ -231,6 +231,50 @@ project_readonly_globs() { # $1=project dir -> one glob per line
     | tr -s '[:space:]' '\n' | sed '/^#/,$d' | sed '/^$/d'
 }
 
+# What a task is told to read first ("read" in tasks.json): paths inside the
+# project, which a worker opens itself instead of having them quoted into its
+# prompt. Each one must be there when the task starts - in the directory the
+# workers start from, or declared in "files" by a task it depends on, directly
+# or through another (a folder counts when such a task writes inside it). A
+# path that is neither is a spec error: caught here it costs nothing, caught by
+# a worker it costs a lane and a guess. plan.sh rejects a plan with one, and
+# orch.sh refuses to start a run with one. Prints one problem per line, nothing
+# when every path is fine.
+read_problems() { # $1=tasks.json $2=dir the workers start from
+  local file="$1" dir="$2" id p written
+  jq -r '.tasks[] | select(has("read"))
+         | select((.read | type) != "array"
+                  or any(.read[]; (type != "string") or (length == 0)))
+         | "\(.id): \"read\" must be a list of paths"' "$file" 2>/dev/null
+  while IFS=$'\t' read -r id p written; do
+    [[ -z "$id" ]] && continue
+    case "/${p}/" in
+      //*|*/../*|/~*)
+        printf '%s: read path %s must be relative to the project and inside it\n' "$id" "$p"
+        continue ;;
+    esac
+    [[ "$written" == 1 || -e "${dir}/${p}" ]] && continue
+    printf '%s: read path %s is not in the project, and no task it depends on writes it\n' "$id" "$p"
+  done < <(jq -r '
+    def norm: sub("^(\\./)+"; "") | sub("/+$"; "");
+    (.tasks | map({key: .id, value: {deps: (.deps // []), files: ((.files // []) | map(norm))}})
+            | from_entries) as $g
+    | def ancestors($id):
+        {seen: [], frontier: ($g[$id].deps // [])}
+        | until(.frontier | length == 0;
+            (.frontier - .seen) as $new
+            | .seen += $new
+            | .frontier = ([$new[] | ($g[.].deps // [])[]] | unique) - .seen)
+        | .seen;
+    .tasks[] | select((.read | type) == "array") | .id as $id
+    | ([ancestors($id)[] | ($g[.].files // [])[]]) as $written
+    | .read[] | select(type == "string" and length > 0) | norm as $p
+    | [$id, $p,
+       (if any($written[]; . == $p or startswith($p + "/")) then "1" else "0" end)]
+    | @tsv' "$file" 2>/dev/null)
+  return 0
+}
+
 now_epoch() { date +%s; }
 iso_now()   { date -u +%Y-%m-%dT%H:%M:%SZ; }
 

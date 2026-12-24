@@ -76,11 +76,17 @@ PROJECT:
 $(survey)
 
 Required shape:
-{"tasks":[{"id":"short-slug","prompt":"self-contained instruction","deps":[],"files":["path"],"category":"coding","complexity":"standard"}]}
+{"tasks":[{"id":"short-slug","prompt":"self-contained instruction","deps":[],"files":["path"],"read":["path"],"category":"coding","complexity":"standard"}]}
 
 Rules:
-- Each task's "prompt" must be self-contained: a worker executes it with NO other
-  context - not this goal, not the project listing, not another task's output.
+- Each task's "prompt" must say everything the worker needs that is not in a
+  file. The worker works inside this project and can open any file in it, but
+  it knows nothing else - not this goal, not the other tasks, not their output.
+- "read" lists the files the worker must read before it starts: the code it
+  extends, the module whose style it must match, the document it implements.
+  Name them; do not paste them into the prompt. Each must be in the project
+  already, or in "files" of a task listed in "deps". Leave it out when there is
+  nothing to read.
 - "files" lists every file the task creates or edits. Tasks that run at the same
   time MUST NOT share a file. Get this right; it is enforced.
 - "deps" names task ids that must finish first. Use it only for real dependencies.
@@ -285,6 +291,15 @@ while [[ $try -lt $MAX_TRIES ]]; do
   if [[ -n "$graph_defects" ]]; then
     log "  plan graph is malformed - rejecting:"
     printf '    %s\n' "$graph_defects" >&2
+    continue
+  fi
+
+  # A worker told to read a file that is not there guesses; the planner gets
+  # another try instead.
+  read_defects="$(read_problems "${tmp}.json" "$WORKDIR")"
+  if [[ -n "$read_defects" ]]; then
+    log "  plan names files to read that will not be there - rejecting:"
+    while IFS= read -r l; do printf '    %s\n' "$l"; done <<<"$read_defects" >&2
     continue
   fi
 

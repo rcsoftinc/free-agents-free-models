@@ -49,7 +49,9 @@ Do ALL thinking in this one context. Output:
 
 1. **TODO list** (your runtime's todo/task tracker). Rules for every item:
    - Self-contained: `paths touched + interface contract + acceptance criteria + what NOT to touch`
-   - Executable by a subagent with NO other context
+   - Executable by a subagent with NO other context: it can open the project's
+     files, so name the ones it must read (`read` in the task graph) instead of
+     pasting them
    - Small enough that one item won't overflow one subagent context
    - Independent items get no interdependency; dependent items appear in order (write it in the item).
 2. Plan doc at `docs/plan.md` only if the project has no plan file yet.
@@ -64,6 +66,7 @@ Write the task graph, then hand it over. You specify; you do not schedule.
 ```json
 { "tasks": [
     { "id": "api", "deps": [], "files": ["src/api.js"], "category": "coding",
+      "read": ["src/db.js"],
       "prompt": "<self-contained spec: what to build, the interface contract, what NOT to touch>" } ] }
 ```
 

@@ -149,12 +149,22 @@ and out of its `verify`.
 
 ## Working in an existing codebase
 
-A worker receives a string, not a repository. It cannot read the rest of the
-project, so a spec that says "match the existing style" or "use the helper in
-utils.py" gives it nothing.
+A worker works inside a copy of the project and can open any file in it. What
+it does not have is you: not this conversation, not why the code looks the way
+it does. So **point, do not paste**:
 
-- Quote the relevant existing code **into** the spec, or
-- Do that task yourself — you can see the repo and the worker cannot.
+- Put what it must read first in the task's `read` list: the code it extends,
+  the module whose style it must match, the part of the spec it implements. fa
+  tells the worker to read them before it changes anything, and refuses to start
+  a run that names a file that will not be there (one a task it depends on
+  writes is fine).
+- In the prompt, say only what no file says: the decision, the interface, the
+  edge cases, what not to touch. "Add a reader for site X the way
+  `src/sites/y.ts` reads Y" is a spec once that file is in `read`.
+- Know which copy it sees. In place, the project as it is, your uncommitted
+  changes included. In a worktree (parallel tasks, `--isolate`, push mode), your
+  last commit plus what this run has already landed. Commit what a worker must
+  see before you dispatch.
 
 Declared `files` for an existing file must actually **change**; a file left
 byte-identical is reported unverified, the same as one never written. If a task
@@ -167,11 +177,15 @@ it cheaper and better than `fa plan`'s cold re-read of the project:
 
 ```json
 {"tasks":[{"id":"slug","prompt":"self-contained instruction","deps":[],
-           "files":["path"],"category":"coding","verify":"<check>"}]}
+           "files":["path"],"read":["path"],"category":"coding","verify":"<check>"}]}
 ```
 
-- `prompt` must be self-contained — the worker sees **nothing else**: not this
-  conversation, not the goal, not another task's output.
+- `prompt` must say everything no file in the project says — the worker sees
+  **nothing else**: not this conversation, not the goal, not another task's
+  output.
+- `read` names the files it reads first, from its copy of the project, instead
+  of quoting them into `prompt` (see "Working in an existing codebase"). Each
+  must exist, or be in `files` of a task this one depends on.
 - `files` is enforced: overlapping tasks never run together, and the files are
   checked afterwards. If you cannot write each task's file boundary down, you
   have one task, not several.

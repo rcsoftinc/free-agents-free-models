@@ -31,6 +31,11 @@ set -euo pipefail
 #           "readonly": ["fixtures/*"],       # optional: more files the worker must
 #                                             # not change, on top of the project's
 #                                             # `readonly:` in .orch/config.yaml
+#           "read": ["docs/spec.md"],         # optional: what the worker reads first,
+#                                             # from its own copy of the project -
+#                                             # named, not quoted into the prompt;
+#                                             # each must exist, or be written by a
+#                                             # task this one depends on
 #           "category": "coding" } ] }
 #
 #   .orch/config.yaml (init writes one): readonly: files no worker may change;
@@ -209,6 +214,7 @@ task_field() { jq -r --arg id "$1" --arg k "$2" '.tasks[] | select(.id==$id) | .
 task_ids()   { jq -r '.tasks[].id' "$TASKS_FILE"; }
 task_files() { jq -r --arg id "$1" '.tasks[] | select(.id==$id) | (.files // [])[]' "$TASKS_FILE"; }
 task_deps()  { jq -r --arg id "$1" '.tasks[] | select(.id==$id) | (.deps  // [])[]' "$TASKS_FILE"; }
+task_reads() { jq -r --arg id "$1" '.tasks[] | select(.id==$id) | (.read // [])[]' "$TASKS_FILE"; }
 
 # A task can be blocked on something no agent can supply - third-party
 # credentials, a service that is not provisioned yet, a decision only the user
@@ -373,6 +379,18 @@ build_prompt() { # $1=task id
     fi
   done < <(task_deps "$id")
   [[ -n "$ctx" ]] && ctx="Context from the tasks you depend on (already finished):"$'\n'"${ctx}"$'\n'
+
+  # What to read first: named, not pasted. The worker works in a copy of the
+  # project and can open any file in it; a spec that quotes the code it needs
+  # costs the coordinator as much as writing that code. read_problems() (common.sh)
+  # has already made sure each path is there when this task starts.
+  local reads="" p
+  while IFS= read -r p; do
+    [[ -n "$p" ]] && reads+="- ${p}"$'\n'
+  done < <(task_reads "$id")
+  if [[ -n "$reads" ]]; then
+    ctx+="Read these first, yourself, before you change anything. They are in your working directory, and the task below builds on them without repeating them:"$'\n'"${reads}"$'\n'
+  fi
 
   if [[ -n "$(dependents_of "$id")" ]]; then
     note=$'\n\n'"Other tasks depend on this one. End your reply with a structured handoff:"$'\n'
@@ -1457,6 +1475,13 @@ cmd_run() {
   
   local mode="$(project_mode)"
   if [[ "$mode" == "push" && $DRY_RUN -eq 0 ]]; then push_setup; fi
+  # A task told to read a file that will not be there is a spec error: said
+  # now, before a single agent starts, not by a worker guessing at it.
+  local unreadable u; unreadable="$(read_problems "$TASKS_FILE" "$WORK")"
+  if [[ -n "$unreadable" ]]; then
+    while IFS= read -r u; do log "  $u"; done <<<"$unreadable"
+    die "$(grep -c . <<<"$unreadable") \"read\" path(s) in $TASKS_FILE cannot be read - fix them, then run again"
+  fi
   log "project=$PROJECT  parallel=$width  mode=$mode  isolate=$ISOLATE${PUSH_BRANCH:+  branch=$PUSH_BRANCH}"
 
   declare -A ATTEMPTS=() PIDS=() RUNNING=() LANEWAIT=()

@@ -154,6 +154,12 @@ cmd_dispatch() { # $@ = [--graph] [--validate] [--isolate] [--detach] ["goal"]
       [[ -f "$tasks_file" ]] || { echo "fa dispatch: no goal given and no plan at ${tasks_file} - either pass a goal, or write tasks.json yourself first" >&2; exit 3; }
       jq -e '.tasks | type == "array" and length > 0' "$tasks_file" >/dev/null 2>&1 \
         || { echo "fa dispatch: ${tasks_file} has no tasks" >&2; exit 3; }
+      local unreadable; unreadable="$(read_problems "$tasks_file" "$PWD")"
+      if [[ -n "$unreadable" ]]; then
+        printf 'fa dispatch: %s\n' "$unreadable" >&2
+        echo "fa dispatch: fix the \"read\" paths in ${tasks_file}, then dispatch again" >&2
+        exit 3
+      fi
     fi
     if orch_run_active; then
       echo "fa dispatch: a run is already in progress in this project - see: fa jobs, fa status" >&2

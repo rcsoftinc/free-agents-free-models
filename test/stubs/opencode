@@ -4,6 +4,7 @@
 #   <AGENT>_STUB_MODE  : success | ratelimit | error   (default: success)
 #   GOOD_MODEL         : if set and equals the -m model_id, force success
 #   STUB_LOG           : if set, append invocations to this file
+#   STUB_PROMPT_DIR    : if set, leave each call's arguments there, one file each
 # Reproduces the real-world bug: on a credit/rate-limit error the upstream
 # `opencode run` exits 0 while printing an error message to stdout.
 
@@ -18,6 +19,12 @@ for a in "$@"; do
   if [[ "$prev" == "--dir" || "$prev" == "--add-dir" ]]; then DIR="$a"; fi
   prev="$a"
 done
+
+# STUB_PROMPT_DIR: if set, each invocation leaves what it was given there, one
+# file per call, so a test can read what a worker was actually told.
+if [[ -n "${STUB_PROMPT_DIR:-}" ]]; then
+  printf '%s' "$*" > "$(mktemp "${STUB_PROMPT_DIR}/prompt.XXXXXX")"
+fi
 
 # `<agent> models --verbose` - discover parses "id" lines followed by a JSON
 # object. Providers are chosen to match the fabricated auth files the tests use,
@@ -200,6 +207,17 @@ case "$MODE" in
     # A dependency cycle reachable from a real root (r). Left undetected,
     # this sends bin/lib/graph.sh's depth-BFS into an actual unbounded loop.
     printf '{"tasks":[{"id":"r","prompt":"r","deps":[],"files":["r.txt"],"category":"coding"},{"id":"a","prompt":"a","deps":["r","b"],"files":["a.txt"],"category":"coding"},{"id":"b","prompt":"b","deps":["a"],"files":["b.txt"],"category":"coding"}]}'
+    exit 0
+    ;;
+  planread)
+    # A plan that names what each worker reads first: a file the project has
+    # (README.md, which the test writes) and one a dependency writes.
+    printf '{"tasks":[{"id":"one","prompt":"do one","deps":[],"files":["one.txt"],"read":["README.md"],"category":"coding"},{"id":"two","prompt":"do two","deps":["one"],"files":["two.txt"],"read":["one.txt"],"category":"coding"}]}'
+    exit 0
+    ;;
+  planbadread)
+    # A plan whose worker would be told to read a file nobody has or writes.
+    printf '{"tasks":[{"id":"one","prompt":"do one","deps":[],"files":["one.txt"],"read":["nowhere.md"],"category":"coding"}]}'
     exit 0
     ;;
   plandangling)

@@ -73,9 +73,13 @@ one task, not several.
 ```json
 { "tasks": [
     { "id": "api", "deps": [], "files": ["src/api.js"], "category": "coding",
-      "verify": "npm test -- api",
-      "prompt": "self-contained spec - the worker sees NOTHING else" } ] }
+      "verify": "npm test -- api", "read": ["docs/api.md", "src/db.js"],
+      "prompt": "what no file says - the worker sees NOTHING of this conversation" } ] }
 ```
+
+`read` names the files the worker reads first, from its own copy of the project,
+instead of having them quoted into `prompt`; each must exist, or be written by a
+task this one depends on, or the run does not start.
 
 `files` is enforced, not documentation: overlapping tasks never run concurrently,
 and the files are checked afterwards. `verify` is the task's own definition of

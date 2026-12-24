@@ -1,6 +1,6 @@
 # SESSION STATE — read this first on resume
 
-**Last updated:** 2026-11-17
+**Last updated:** 2026-12-24
 
 ---
 
@@ -8,7 +8,7 @@
 
 **Complete, working, and proven on a real project.** Published (public) at
 `github.com/rcsoftinc/free-agents-free-models`. Full suite green:
-**1301 assertions, 49 suites, offline** - and CI runs it on every push to master and
+**1355 assertions, 50 suites, offline** - and CI runs it on every push to master and
 every pull request (GitHub Actions, Ubuntu 24.04 + 26.04).
 
 **It has built real software unattended.** All independently verified against what
@@ -2154,3 +2154,48 @@ line; installed with both flags, under sh, doctor's ok line; offered and skipped
 with no answer, and still offered on a second run. Three mutations - auto-install
 installing it without the flag, doctor's loop emptied, setup never offering it -
 each fail only their own assertions.
+
+## Feature: a task names what its worker reads first - `read` (2026-12-24)
+
+The coordinator prompt said "A worker receives a string, not a repository. It
+cannot read the rest of the project", and told the coordinator to quote the code
+a worker needs into its spec. That was true of the proof builds, which started
+from empty directories, and false on every existing codebase: a worker runs in
+the project itself, or in a worktree of it, and opens files on its own - the
+findings from the first real runs show one reading the module and the test it
+was about to change before it was told anything about them. The false premise
+was the expensive part: a spec that has to carry the code costs the coordinator
+about what writing the code costs, so the prompt's own rule ("if writing the spec
+would take about as long as doing the work, do the work") kept every
+context-heavy task off the lanes.
+
+Now a task can say `"read": ["docs/spec.md", "src/util.js"]`. `build_prompt`
+(orch.sh) puts the list before the task text - read these first, yourself, they
+are in your working directory and the task builds on them without repeating them
+- and quotes nothing. `read_problems` (common.sh, one definition for both
+callers) holds each path to being there when the task starts: inside the project
+(not absolute, not `..`, not `~`), and either present where the workers start or
+in `files` of a task it depends on, directly or through another (a folder counts
+when such a task writes inside it); `read` itself must be a list of non-empty
+strings. A path that is neither is a spec error, so `orch.sh run` refuses before
+any agent starts (exit 3, every bad path named, a dry run too),
+`fa dispatch --detach` refuses in the foreground before a job exists, and
+`plan.sh` rejects such a graph and lets the next candidate try, like a boundary
+violation. The planner's prompt now says a worker can open any file in the
+project and what `read` is for. The coordinator prompt's "Working in an existing
+codebase" is rewritten around "point, do not paste", including which copy a
+worker sees (in place: the tree as it is; in a worktree: the last commit plus
+what the run landed).
+
+Not done: `read` files are not made read-only. Reading is not a promise not to
+change; a task that must also edit one declares it in `files`, and an edit to
+one it did not declare is already reported (and, in a worktree, dropped) as an
+undeclared change.
+
+Tests: `test_read_first.sh`, 54 assertions, and a `STUB_PROMPT_DIR` in the
+opencode/kilo/hermes stub (still one file, byte-identical in three places) that
+keeps each call's prompt. Ten mutations - the list never added to the prompt,
+every path treated as written, only direct dependencies counted, folders not
+counted, the inside-the-project rule dropped, the type check dropped, the
+orch/dispatch/plan checks each removed, the planner's wording changed - each
+fail their own assertions.

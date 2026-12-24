@@ -560,8 +560,11 @@ fa jobs                 # this project's background jobs: running / done / FAILE
 fa jobs j3              # one job: state, exit code, the last lines of its log
 fa jobs --follow j3     # stream its log until it ends
 fa status               # task progress, with background jobs at the end
+fa review               # what the last run did: per task its end, model, check, commit, files
 fa jobs --clean         # drop the finished ones
 ```
+
+- **Each run leaves a review.** `fa review` prints `.orch/results/_review.txt`, written when a run ends: the branch it built on, how much it committed and the `git diff` for all of it, whether it landed (or why not, with the `git merge`), the project check, and per task how it ended (done and by which model, failed and why, waiting on you and for what), whether its own check passed, its attempts, its commit with `git show <sha>` and the files it changed, and what fa dropped or put back. A `fa run` ends with the same for its one commit. It says where to look; reading the diff is still the review.
 
 - **Splitting is still the gate's call.** A detached dispatch runs the plan whatever its shape - a chain simply runs one task at a time - because the point is not speed but keeping the coordinator available. Whether it *parallelises* is still decided by the gate: genuinely independent tasks on 2+ lanes.
 - **It works in its own copy.** In a git project, every run - a dispatch or a `fa run`, in the foreground or detached - builds on its own branch in its own worktree under `.orch/worktrees/`, from your last commit, and never writes in your working directory while it runs. At the end it **lands** into the branch it started from: a fast-forward, or a merge commit when your branch moved meanwhile and git says the two merge cleanly. Otherwise - a conflict, an uncommitted change of yours in a file the run changed, you switched branch, the project check fails - nothing of yours is touched: the work waits on its branch, `fa status` says why, and `git merge <branch>` takes it. Workers see only what is committed, so commit first what they must read. Without git, with no commit yet, or with `FA_IN_PLACE=1`, a run works in your directory as before.

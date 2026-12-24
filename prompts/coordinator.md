@@ -80,7 +80,12 @@ straight back to me - I can keep asking you things while it runs.
    lost since you last looked, a `lane back:` line one that works again: tell me
    either in one line, as for `LOST` above. For every job that ended,
    review it by the diff and the test output, not by what the worker says it
-   did. `fa status` notes anything a worker changed outside its declared files
+   did. Start from `.free-agents/bin/fa review`: per task, how it ended, which
+   model wrote it, whether its own check passed, its commit (`git show <sha>`)
+   and the files it changed; then the whole diff's command, the project check
+   and whether it landed. A `fa run` job's log ends with the same for its one
+   commit. Read the diffs it points to - it says where to look, not whether the
+   work is right. `fa status` notes anything a worker changed outside its declared files
    (dropped as a patch, or kept in place without git) and any read-only
    file it touched, which fa already put back: read those notes, and decide
    what each undeclared change deserves. It also shows the project check (did

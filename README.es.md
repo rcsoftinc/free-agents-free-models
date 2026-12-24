@@ -569,8 +569,11 @@ fa jobs                 # los trabajos en segundo plano del proyecto: running / 
 fa jobs j3              # un trabajo: estado, código de salida, las últimas líneas de su log
 fa jobs --follow j3     # transmite su log hasta que termina
 fa status               # progreso de las tareas, con los trabajos en segundo plano al final
+fa review               # lo que hizo la última corrida: por tarea su final, modelo, verificación, commit, archivos
 fa jobs --clean         # elimina los terminados
 ```
+
+- **Cada corrida deja una revisión.** `fa review` imprime `.orch/results/_review.txt`, escrito al terminar una corrida: la rama en que construyó, cuánto confirmó y el `git diff` de todo, si aterrizó (o por qué no, con el `git merge`), la verificación del proyecto, y por tarea cómo terminó (hecha y por qué modelo, fallida y por qué, esperándote y por qué), si pasó su propia verificación, sus intentos, su commit con `git show <sha>` y los archivos que cambió, y lo que fa descartó o restauró. Un `fa run` termina con lo mismo para su único commit. Dice dónde mirar; leer el diff sigue siendo la revisión.
 
 - **Dividir sigue siendo decisión de la puerta.** Un dispatch en segundo plano corre el plan sea cual sea su forma - una cadena simplemente corre una tarea a la vez - porque el objetivo no es velocidad sino mantener al coordinador disponible. Si se *paraleliza* lo sigue decidiendo la puerta: tareas realmente independientes en 2+ carriles.
 - **Trabaja en su propia copia.** En un proyecto con git, cada corrida - un dispatch o un `fa run`, en primer plano o en segundo - construye en su propia rama, en su propio worktree bajo `.orch/worktrees/`, desde tu último commit, y nunca escribe en tu directorio de trabajo mientras corre. Al terminar **aterriza** en la rama desde la que empezó: un fast-forward, o un commit de merge cuando tu rama avanzó entretanto y git dice que las dos se unen sin conflicto. Si no - un conflicto, un cambio tuyo sin commit en un archivo que la corrida cambió, cambiaste de rama, la verificación del proyecto falla - no se toca nada tuyo: el trabajo espera en su rama, `fa status` dice por qué y `git merge <rama>` lo trae. Los trabajadores solo ven lo que tiene commit, así que haz commit primero de lo que tienen que leer. Sin git, sin ningún commit todavía o con `FA_IN_PLACE=1`, una corrida trabaja en tu directorio como antes.

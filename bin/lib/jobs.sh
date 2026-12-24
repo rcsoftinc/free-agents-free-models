@@ -212,8 +212,11 @@ jobs_news() {
         : > "$d/seen"; n=$((n+1))
         printf 'ended: %s %s after %s - %s\n' "$(basename "$d")" "$(job_label "$d")" \
           "$(job_elapsed "$d")" "$(cat "$d/cmd" 2>/dev/null)"
-        printf '       review it: fa jobs %s (its log), %sthe diff and the tests\n' "$(basename "$d")" \
-          "$(grep -q '^fa dispatch' "$d/cmd" 2>/dev/null && echo 'fa status (its tasks), ')" ;;
+        if grep -q '^fa dispatch' "$d/cmd" 2>/dev/null; then
+          printf '       review it: fa review (each task: how it ended, its commit, its files), then the diff and the tests\n'
+        else
+          printf '       review it: fa jobs %s (its log ends with the commit and its files), then the diff and the tests\n' "$(basename "$d")"
+        fi ;;
       running|starting)
         running+="${running:+, }$(basename "$d") ($(job_elapsed "$d"))" ;;
     esac

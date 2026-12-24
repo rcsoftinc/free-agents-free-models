@@ -8,7 +8,7 @@
 
 **Complete, working, and proven on a real project.** Published (public) at
 `github.com/rcsoftinc/free-agents-free-models`. Full suite green:
-**1509 assertions, 52 suites, offline** - and CI runs it on every push to master and
+**1533 assertions, 53 suites, offline** - and CI runs it on every push to master and
 every pull request (GitHub Actions, Ubuntu 24.04 + 26.04).
 
 **It has built real software unattended.** All independently verified against what
@@ -2292,3 +2292,34 @@ branch ignored, a failed check ignored, revert never run, no worktree reuse,
 the named-file note gone, the branch never deleted, a failed `fa run` landed,
 `fa run` in place, the uncommitted hint gone, the new-plan note gone,
 `fa dispatch` checking the working copy, another task's file reverted.
+
+## Feature: each run leaves a review - `fa review` (2026-12-24)
+
+Reviewing a job meant `fa status` for the tasks, then finding each task's
+commit by hand in `git log`, and nothing said which diff to read. Now:
+
+- run_task's commits record their sha under the merge lock
+  (`.orch/results/<id>.sha`, also `sha=` on the `done` event) - after the
+  lock, HEAD may already be another task's.
+- `write_review`, at the end of every run (after landing or the push), writes
+  `.orch/results/_review.txt`: the branch, the commit count and shortstat,
+  `git diff FROM..TIP`, landed / NOT LANDED with the reason and `git merge`,
+  the project check, and per task: done (verified or not, agent:model,
+  attempts - a start with no lane does not count), its commit with
+  `git show`, `--stat`, what was dropped or put back; FAILED with why (its
+  check, unverified files, did not parse, the agent's exit) and its .err;
+  skipped; waiting on you and for what; not run yet. In place it says the
+  work is uncommitted. It ends by saying it is not the review.
+- `fa review` (orch.sh review) prints it. The run's last line points to it.
+- `fa run` ends with `review: <sha> <shortstat>, landed on <base> - git show
+  <sha>` and its files.
+- `fa jobs --news` tells a dispatch's reviewer `fa review`, a `fa run` job's
+  its log. The coordinator prompt's check-in step starts from `fa review`.
+
+`test_review.sh` (24 assertions). Mutations, each caught: the sha not
+journaled, the sha not captured, no review written, the dropped-files line
+gone, attempts always 1, `fa run`'s review lines gone, `--news` not pointing
+at `fa review`.
+- `orch.sh init`'s config template now says what strict mode does since the
+  run builds on its own branch, that `verify:` runs on what will land, and how
+  `setup:` can link an ignored `.env` (`ln -sf ../../../.env .env`).

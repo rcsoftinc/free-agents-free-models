@@ -421,6 +421,7 @@ case "$cmd" in
     . "${HERE}/lib/jobs.sh"
     job_run "$@"; exit $? ;;
   resume)   exec "${HERE}/orch.sh" resume "$@" ;;
+  review)   exec "${HERE}/orch.sh" review ;;
   orch)     exec "${HERE}/orch.sh" "$@" ;;
 
   dispatch) cmd_dispatch "$@" ;;

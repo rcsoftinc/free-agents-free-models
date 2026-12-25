@@ -46,12 +46,21 @@ set -euo pipefail
 #                         (`readonly:` in .orch/config.yaml).
 #       --writable FILE   exempt FILE from --readonly (repeatable): a file this
 #                         task is meant to write, e.g. a test it was asked for
+#       --decisions FILE  the project's decision log, put into the prompt -
+#                         every attempt and fix round - when FILE has anything
+#                         in it (orch.sh and fa run pass .orch/decisions.md)
+#       --ask             the worker may ask instead of guessing: a reply
+#                         ending in a ---QUESTION--- line and a question is not
+#                         taken as work - no check runs and the lane is not
+#                         marked down - and run.sh exits 7 with the question
+#                         in RUN-META. fa dispatch and fa run pass it.
 #
 # Exit: 0 ok | 1 the work did not pass --validate/--verify after its fix rounds
 #       2 all candidates exhausted | 3 setup error | 4 network down
 #       5 no lane available right now (every candidate wallet is in use) - the
 #         caller should REQUEUE, not fail: nothing was tried and nothing is broken
 #       6 refused: called from inside a worker (FA_DEPTH, see common.sh)
+#       7 the worker asked a question instead of doing the task (--ask)
 #
 # stdout is the agent's output. A machine-readable footer goes to stderr:
 #   ---RUN-META--- {"bucket":...,"model":...,"agent":...,"attempts":N,"ms":M,"lane_ms":L,"state":"ok"}
@@ -91,6 +100,8 @@ WRITABLE=()
 PROT_SNAP=""
 PROTECTED_RESTORED=()
 PROMPT=""
+DECISIONS=""
+ASK=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -107,6 +118,8 @@ while [[ $# -gt 0 ]]; do
     --verify)      VERIFY_CMD="$2"; shift 2 ;;
     --readonly)    READONLY+=("$2"); shift 2 ;;
     --writable)    WRITABLE+=("$2"); shift 2 ;;
+    --decisions)   DECISIONS="$2"; shift 2 ;;
+    --ask)         ASK=1; shift ;;
     --allow-metered) export FA_ALLOW_METERED=1; shift ;;
     --no-metered)    export FA_METERED=0; shift ;;
     # The whole header comment, not a fixed line range - a range here had
@@ -153,6 +166,31 @@ worker_preamble() {
   printf 'You were launched by the coordinator to do this one task yourself, here, directly. Do not hand it to other agents.\n'
 }
 
+# The decision log, ahead of the task, in every prompt a worker gets - the
+# first call and each fix round alike. Pasted, not pointed at: it is short,
+# binding, and the worker's copy of the project may be older than it.
+decisions_preamble() {
+  [[ -n "$DECISIONS" && -s "$DECISIONS" ]] || return 0
+  printf '=== DECISIONS ===\n'
+  printf 'These hold for every task in this project; they were made by whoever coordinates it. Follow them.'
+  if [[ $ASK -eq 1 ]]; then printf ' If the task below cannot be done without breaking one, do not break it: ask (see the end).\n\n'
+  else printf ' If the task below conflicts with one, follow the decision and say so in your reply.\n\n'; fi
+  cat "$DECISIONS"
+  printf '\n=== END OF DECISIONS ==='
+}
+
+
+# The question channel (--ask). No line of it starts with the marker, so a
+# reply that echoes the prompt is not read as a question.
+ask_preamble() {
+  [[ $ASK -eq 1 ]] || return 0
+  printf '\n\n=== IF YOU WOULD HAVE TO GUESS ===\n'
+  printf '%s\n' "If this task cannot be done without a decision that is not yours to make - it can be read two ways that give different results, it contradicts the code or a decision you were given, or it needs something you do not have - do not guess, and do not do part of it."
+  printf '%s\n' "Change nothing, and end your reply with a line that says only ${QUESTION_MARK}, then your question on the lines after it: what has to be decided, the options you see, and the one you would choose."
+  printf '%s\n' "Ask only instead of doing the task, never after doing it: a reply that asks is not taken as work, and what it changed is put aside. A choice any careful developer would make is not a question - make it, and say in your reply which one you made."
+  printf '==================================\n'
+}
+
 # Exit report: remind the agent what to report before ending
 exit_report_preamble() {
   printf '\n\n=== EXIT REPORT REQUIRED ===\n'
@@ -174,6 +212,11 @@ est_tokens() { local n=${#1}; printf '%s' "$(( (n + 3) / 4 ))"; }
 # free-model calls that are mysteriously slow or wrong. One observed call in this
 # project's own history sent ~31,875 input tokens without anyone noticing.
 BLOAT_WARN_TOKENS="${BLOAT_WARN_TOKENS:-8000}"
+
+# Read once, with the blank line after it kept: $(...) strips trailing
+# newlines, which ran the log's last line into the task.
+DECISIONS_TEXT="$(decisions_preamble)"
+[[ -n "$DECISIONS_TEXT" ]] && DECISIONS_TEXT+=$'\n\n'
 
 have jq    || die "jq is required"
 have flock || die "flock is required"
@@ -712,7 +755,7 @@ fix_prompt() { # $1=what failed $2=its output
   fi
   p+="Fix the work so that it passes. Do not weaken, skip or delete the checks or"
   p+=" tests to get there, unless the task itself says to change them."$'\n\n'
-  p+="The task:"$'\n'"${PROMPT}$(exit_report_preamble)"
+  p+="${DECISIONS_TEXT}The task:"$'\n'"${PROMPT}$(exit_report_preamble)"
   printf '%s' "$p"
 }
 
@@ -816,7 +859,7 @@ for row in "${CHAIN[@]}"; do
   attempt=$((attempt+1))
   # Joined with explicit blank lines: $(...) strips each section's trailing
   # newlines, which ran them together ("...absolute paths.Reply with...").
-  full_prompt="$(worker_preamble)"$'\n\n'"$(workdir_preamble "$WORKDIR")"$'\n\n'"${PROMPT}$(exit_report_preamble)"
+  full_prompt="$(worker_preamble)"$'\n\n'"$(workdir_preamble "$WORKDIR")"$'\n\n'"${DECISIONS_TEXT}${PROMPT}$(ask_preamble)$(exit_report_preamble)"
   # If invoked with FA_ISOLATE=1, prepend isolation context
   if [[ "${FA_ISOLATE:-0}" == "1" ]]; then
     full_prompt="$(isolation_preamble)"$'\n\n'"$full_prompt"
@@ -850,6 +893,25 @@ for row in "${CHAIN[@]}"; do
     log "network appears down - not recording, and not blaming $model"
     network_up || { log "still offline; giving up without touching the store"; exit 4; }
     continue
+  fi
+
+  # It asked instead of doing the task. Not work, so no check runs on it; not
+  # a failure, so nothing is recorded against the model or its wallet.
+  if [[ "$state" == "ok" && $ASK -eq 1 ]]; then
+    question="$(printf '%s' "$out" | question_of)"
+    if [[ -n "$question" ]]; then
+      lease_release
+      log "the worker asked a question instead of doing the task (${agent}:${model}):"
+      while IFS= read -r l; do log "  ${l}"; done <<<"$question"
+      log "a reply that asks is not taken as work: no check ran on it"
+      [[ "${FA_LIVE_SKIP_RESULT:-}" == 1 ]] || printf '%s\n' "$out"
+      printf '%s %s\n' '---RUN-META---' \
+        "$(jq -cn --arg b "$bucket" --arg m "$model" --arg a "$agent" --arg p "$provider" \
+                --argjson n "$attempt" --argjson ms "$ms" --argjson est "${est:-0}" --arg q "$question" \
+                '{bucket:$b, model:$m, agent:$a, provider:$p, attempts:$n, ms:$ms,
+                  est_prompt_tokens:$est, state:"asked", question:$q}')" >&2
+      exit 7
+    fi
   fi
 
   if [[ "$state" == "ok" ]]; then

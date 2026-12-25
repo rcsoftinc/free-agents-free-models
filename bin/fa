@@ -59,6 +59,12 @@ set -euo pipefail
 #   fa go "goal"       same as `fa dispatch` - the name people type instead
 #   fa graph           render the current .orch/tasks.json as a diagram
 #   fa status          progress of the current project, background jobs included
+#   fa answer TASK "ANSWER" [--all]
+#                      answer the question a worker asked instead of guessing;
+#                      the task runs again with it (a run still going picks it
+#                      up, else fa resume). --all also adds it to the decision
+#                      log, .orch/decisions.md, which every worker is given.
+#                      ANSWER - reads it from stdin
 #   fa jobs [id]       this project's background jobs, or one in detail
 #                       --follow ID [TASK]  stream one job's log until it ends,
 #                                   or only that task's lines
@@ -422,6 +428,7 @@ case "$cmd" in
     job_run "$@"; exit $? ;;
   resume)   exec "${HERE}/orch.sh" resume "$@" ;;
   review)   exec "${HERE}/orch.sh" review ;;
+  answer)   exec "${HERE}/orch.sh" answer "$@" ;;
   orch)     exec "${HERE}/orch.sh" "$@" ;;
 
   dispatch) cmd_dispatch "$@" ;;

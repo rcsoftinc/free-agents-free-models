@@ -231,6 +231,46 @@ project_readonly_globs() { # $1=project dir -> one glob per line
     | tr -s '[:space:]' '\n' | sed '/^#/,$d' | sed '/^$/d'
 }
 
+# The decision log: what holds for every task in a project, written by whoever
+# coordinates it (by hand, or with `fa answer --all`) and put into every
+# worker's prompt by run.sh --decisions. `decisions:` in .orch/config.yaml
+# names it, relative to the project; .orch/decisions.md otherwise. Read from
+# the project itself - not the copy a run builds in - so a decision made while
+# a run is going reaches its next task.
+decisions_path() { # $1=project dir -> the decision log's path (it may not exist)
+  local config="${1:-.}/.orch/config.yaml" p=""
+  [[ -f "$config" ]] && p="$(grep -E '^decisions:' "$config" 2>/dev/null | head -1     | sed 's/^decisions:[[:space:]]*//; s/[[:space:]]*#.*$//; s/[[:space:]]*$//' | tr -d "\"'")"
+  p="${p:-.orch/decisions.md}"
+  [[ "$p" == /* ]] || p="${1:-.}/${p}"
+  printf '%s' "$p"
+}
+
+# A worker that would have to guess asks instead (run.sh --ask): it ends its
+# reply with a line holding only ---QUESTION--- and its question after it. The
+# question is what follows the LAST such line, up to a handoff block; markdown
+# around the marker is tolerated, a reply that says it has no question is not
+# a question, and a long one is cut at 2000 characters.
+QUESTION_MARK='---QUESTION---'
+question_of() { # stdin=a worker's reply -> its question, or nothing
+  local q
+  q="$(awk '
+    /^[[:space:]>#*`_]*---QUESTION---/ {
+      q = ""; on = 1
+      sub(/^[[:space:]>#*`_]*---QUESTION---[[:space:]*`_:]*/, "")
+      if ($0 != "") q = $0 "\n"
+      next }
+    on && /^[[:space:]>#*`_]*---(HANDOFF|RUN-META)---/ { on = 0; next }
+    on { q = q $0 "\n" }
+    END { printf "%s", q }' | sed '/^[[:space:]]*```/d; /^[[:space:]]*$/d' | head -c 2000)"
+  # "None", "No questions.", "n/a": a worker that copied the format after
+  # doing the work, not one asking.
+  if grep -qiE '^[[:space:]*_]*(none|n/?a|nothing|no( open)? questions?)[[:space:]*_.!]*$' <<<"$q" \
+     && [[ "$(grep -c . <<<"$q")" -le 1 ]]; then
+    return 0
+  fi
+  printf '%s' "$q"
+}
+
 # What a task is told to read first ("read" in tasks.json): paths inside the
 # project, which a worker opens itself instead of having them quoted into its
 # prompt. Each one must be there when the task starts - in the directory the

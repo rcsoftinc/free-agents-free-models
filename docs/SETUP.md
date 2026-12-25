@@ -261,6 +261,7 @@ myproject/
 ├── .orch/                 this project's run state
 │   ├── tasks.json         THE SPEC — commit this
 │   ├── config.yaml        read-only files, check, mode      commit this
+│   ├── decisions.md       what holds for every task         commit this
 │   ├── journal.ndjson     what happened here                gitignored
 │   ├── history/           earlier plans' journals           gitignored
 │   ├── learnings.md       patterns from past runs           gitignored
@@ -343,6 +344,7 @@ make: you reproduce **capability** per machine and **specification** per project
 | Learned wallet health | `~/.local/state/free-agents/buckets.json` | nothing (rebuilt by `fa bootstrap`) |
 | Routing rules | `AGENTS.md`, `CLAUDE.md`, `.opencode/skills/` | **your project's git** |
 | Task graph | `.orch/tasks.json` | **your project's git** |
+| Decision log | `.orch/decisions.md` | **your project's git** |
 | Run journal | `.orch/journal.ndjson` | nothing (gitignored) |
 
 So a **project** *is* reproducible in the sense that matters: commit the 6 files

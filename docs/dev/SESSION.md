@@ -1,6 +1,6 @@
 # SESSION STATE — read this first on resume
 
-**Last updated:** 2026-12-24
+**Last updated:** 2026-12-25
 
 ---
 
@@ -8,7 +8,7 @@
 
 **Complete, working, and proven on a real project.** Published (public) at
 `github.com/rcsoftinc/free-agents-free-models`. Full suite green:
-**1533 assertions, 53 suites, offline** - and CI runs it on every push to master and
+**1601 assertions, 54 suites, offline** - and CI runs it on every push to master and
 every pull request (GitHub Actions, Ubuntu 24.04 + 26.04).
 
 **It has built real software unattended.** All independently verified against what
@@ -2323,3 +2323,53 @@ at `fa review`.
 - `orch.sh init`'s config template now says what strict mode does since the
   run builds on its own branch, that `verify:` runs on what will land, and how
   `setup:` can link an ignored `.env` (`ln -sf ../../../.env .env`).
+
+## Feature: workers share context through the coordinator - the decision log and questions (2026-12-25)
+
+Asked whether every lane could talk to every other, as a swarm with one
+context. Not built that way, on purpose: these CLIs are one-shot and cannot
+listen mid-run, one confident wrong message would reach every worker that read
+it, broadcasting costs every worker's rate limit, and nobody would decide. The
+context travels through the coordinator instead, in two directions:
+
+- **The decision log** (`.orch/decisions.md`, or `decisions:` in config.yaml):
+  `run.sh --decisions FILE` pastes it ahead of the task in every prompt - each
+  attempt and each fix round. orch.sh passes it to every task, `fa run` to its
+  worker, plan.sh to the planner. Read from the project, not the run's copy, so
+  an uncommitted line reaches the next task even mid-run. Pasted rather than
+  named in `read`: it is short and binding, and the worker's copy may be older.
+  The run log names it and warns past ~1500 tokens.
+- **Questions** (`run.sh --ask`; `ask: no` in config.yaml turns it off): the
+  worker is told it may stop instead of guessing, ending its reply with a
+  `---QUESTION---` line and its question. `question_of` (common.sh) takes what
+  follows the last such line up to a handoff; "None." after the work is not a
+  question, and no line of the instruction starts with the marker, so an echoed
+  prompt is not one either. run.sh exits 7 with the question in RUN-META: no
+  gates, nothing recorded against the model or wallet. orch.sh journals
+  `asked`, keeps what it changed as `<id>.asked.patch` and puts it back on the
+  run's branch (`REVERT_FOR` lets revert_paths take the task's own files), and
+  the task waits with its dependents (`task_waiting`, used by `is_halted`). No
+  retry is spent. `fa answer <task> "<answer>" [--all]` (refused inside a
+  worker, for an unknown task, or one with no question waiting) journals
+  `answered`; build_prompt gives the next attempt every Q and A. A run still
+  going picks it up; otherwise `fa resume`. `--all` appends the answer to the
+  decision log, creating it with a header. `fa status` (`ASKED`, `answered`),
+  `fa review`, the end-of-run report and `fa jobs --news` show it. `fa run`
+  exits 7, lands nothing and keeps the change as a patch.
+
+`test_questions.sh` (68 assertions). Twenty-two mutations, each caught: detection
+off, decisions missing from the first call / the fix round / the planner, the
+"None." guard, the marker anywhere on a line, questions not halting, no Q and A
+in the next prompt, nothing put back, the task's own files not put back,
+`--all` not writing, no `--ask`, `ask: no` ignored, a worker allowed to answer,
+`fa run` landing past a question, `--news` silent, `ASKED` missing from status,
+a question recorded as a failure, the answer not journaled, the scheduler
+treating 7 as a failure, and the decisions block run into the task with no
+blank line - in the first call and in the fix round (a `$(...)` strips the
+trailing newlines; it is joined through a variable now). Multi-line checks use
+a local `has`: assert_contains greps, and grep reads a needle with newlines as
+one pattern per line, any of which matches.
+
+A flake seen only with five mutated suites in parallel: the planner check
+sometimes found only another step's prompt. Not reproduced serially or with
+five clean suites; each step that reads prompts now has its own folder.

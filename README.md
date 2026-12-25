@@ -46,16 +46,16 @@ Paste `.free-agents/prompts/coordinator.md` into the TUI at the start of a sessi
 
 Talk to the agent. Ask it to build something, research something, fix something. The agent picks the mode:
 - **Small task** → does it directly in your TUI
-- **Anything slower than a reply** → writes a self-contained spec and runs it in the background (`--detach`), then comes straight back to you - you keep asking it things while the work runs
+- **Anything slower than a reply** → writes a spec, naming the files the worker should read, and runs it in the background (`--detach`), then comes straight back to you - you keep asking it things while the work runs
 - **Multi-part build** → writes the task graph and dispatches it in the background, in parallel across your lanes where the pieces are independent
 
-At the start of every reply it checks `fa jobs --news`, and when a job has ended it reviews the diff and tests and tells you what landed. That is the coordinator prompt's **director mode**: you decide, it stays available. Tell it to work in the foreground whenever you'd rather wait.
+At the start of every reply it checks `fa jobs --news`, and when a job has ended it reads `fa review`, checks the diff and the tests, answers what a worker asked (or brings you the question when only you can answer it), and tells you what landed. That is the coordinator prompt's **director mode**: you decide, it stays available. Tell it to work in the foreground whenever you'd rather wait.
 
 ### Step 4: Monitor (optional)
 
 Open another terminal and run `fa status` to see what's running - task progress, plus any background jobs; `fa jobs --follow <id>` streams one job's log until it ends. Inside [herdr](https://herdr.dev), every background job opens a pane of its own beside the coordinator's, so you don't need the other terminal at all (see Background work below).
 
-When it finishes, the orchestrator prints an exit report: files changed, verification status, remaining work.
+When it finishes, the orchestrator prints an exit report: what landed and where, verification status, remaining work, and any question waiting on you. `fa review` shows it again later, task by task.
 
 ## Visual Guide
 
@@ -103,9 +103,9 @@ A lane is one wallet — one `(provider, credential)` pair. The wallet is the un
        │
        ▼
   ┌──────────────┐     ┌──────────────┐
-  │  PLAN        │────▶│  Self-       │
-  │  goal → spec │     │  contained   │
-  └──────┬───────┘     │  task spec   │
+  │  PLAN        │────▶│  Task spec   │
+  │  goal → spec │     │  + read list │
+  └──────┬───────┘     │  + decisions │
          │             └──────────────┘
          ▼
   ┌──────────────┐
@@ -164,6 +164,8 @@ A lane is one wallet — one `(provider, credential)` pair. The wallet is the un
 │  report  │
 └──────────┘
 ```
+
+There is a third outcome besides OK and FAIL: the worker **asks**. A reply that ends with a `---QUESTION---` line is not work - no check runs on it and its lane is not blamed - and the task waits for an answer (see [Background work](#background-work-the-coordinator-stays-free)).
 
 ### 3. How does the orchestrator think?
 
@@ -229,9 +231,9 @@ A lane is one wallet — one `(provider, credential)` pair. The wallet is the un
     │             │
     ▼             ▼
   ┌──────┐   ┌──────────┐
-  │RETRY │   │  MERGE   │
-  │or    │   │  worktree│
-  │FALLB.│   │  report  │
+  │RETRY │   │  MERGE,  │
+  │or    │   │  check,  │
+  │FALLB.│   │  land    │
   └──────┘   └──────────┘
 ```
 
@@ -542,10 +544,11 @@ When the coordinator decides a task splits into independent pieces, three concep
 The agent you're talking to. It decides what to build, keeps small work for itself, and dispatches the substantial, self-contained pieces to workers.
 
 Its job is to:
-- **Hold context** — your TUI session already has the project loaded. Don't dispatch a task that requires reading code you can just hand the worker in the spec.
+- **Hold context** — your TUI session has the project and the conversation; a worker has neither. What every task must know goes once into the decision log, `.orch/decisions.md`, which every worker gets whole; what one task must know goes in its prompt or its `read` list. Keep the log to decisions, one per line: it is in every prompt, so a run start says its size and warns past ~1500 tokens (`FA_DECISIONS_WARN_TOKENS`).
 - **Point, don't paste** — a worker works in a copy of the project and can open any file in it, but knows nothing of the conversation. Name what it must read first in the task's `read` list (the code it extends, the style to match, the spec it implements) and keep the prompt for what no file says: the decision, the interface, the edge cases, what not to touch. In a git project the copy is the last commit plus what the run has committed, never what is uncommitted, so commit what a worker must see: a `read` path that is only in your working directory is refused, with that reason.
 - **Guard the gate** — only split when 2+ tasks have disjoint file sets AND 2+ lanes are available. With one lane, working directly is strictly better.
 - **Keep the small things** — one-line fixes, renames, config tweaks, glue files cost a lane more than they cost you. If writing the spec takes about as long as doing the work, do the work.
+- **Answer what workers ask** — a worker that would have to guess asks instead, and its task waits. Answer from what you know (`fa answer <task> "<answer>"`, with `--all` when it holds for every task), or take the question to the user when it is theirs to decide.
 - **Record judgment** — the tool sees outputs, not intent. When a spec was ambiguous, a split caused a collision, or a worker missed the point, write it with `fa findings`. Those observations are lost when the session closes.
 
 ### Background work: the coordinator stays free
@@ -582,17 +585,17 @@ Small work is still faster done directly: a worker starts cold, on a free model,
 
 ### Workers (dispatched agents)
 
-Cold-start agents that receive a self-contained prompt, run it in a copy of the project, and report back. They don't talk to you, don't see other tasks, and can't ask questions.
+Cold-start agents that receive a written task, run it in a copy of the project, and report back. They don't talk to you or to each other and don't see other tasks; when a task would make one guess, it asks the coordinator instead of guessing.
 
 Their constraints:
 - **Workers never dispatch.** Every agent fa launches is marked as a worker (`FA_DEPTH`), and `fa run`, `fa dispatch`, `fa plan`, `fa resume` and the rest of what launches agents refuse inside one (exit 6). AGENTS.md is read by workers too; without this, a worker that decided to hand its task on would start another layer of workers. Two levels, always: coordinator and workers.
-- **No shared state** — each worker gets its own worktree (when `--isolate` is on) and sees nothing of the others.
-- **No conversation** — the prompt must be complete. The worker never sees this conversation.
+- **No shared state** — in a git project the run works in a worktree of its own, and tasks that run in parallel each get a pool slot of their own (`--isolate`, switched on by itself for them); a worker sees nothing of the others. What they share comes through the coordinator: the decision log, the handoffs of the tasks they depend on, and answers.
+- **No conversation** — the worker never sees this conversation. Its prompt, the decision log and its `read` list are all it knows of what you decided.
 - **It reads what it is pointed at** — `"read": ["docs/spec.md", "src/util.js"]` in tasks.json lists the files a task's worker reads first, from its own copy of the project; the prompt says so and names them, nothing of them is pasted in. Each path must be inside the project and there when the task starts: in the project already, or in `files` of a task it depends on (directly or through another; a folder counts when such a task writes inside it). One that is neither is a spec error, so `fa orch run` (a dry run too) and `fa dispatch --detach` refuse the plan before any agent starts, naming the task and the path, and `fa plan` rejects a planner's graph that has one.
 - **Declared files are enforced** — overlapping tasks never run together. Files are checked after execution; byte-identical files count as unverified.
 - **Tests stay the tests** — files listed as read-only (`readonly:` in `.orch/config.yaml`, which a new project gets for its test folders and CI files, plus a task's own `"readonly"`) are snapshotted before a worker runs and put back after every one of its calls, *before* any check — so a worker can no longer pass its `verify` by editing the test it failed. Restored from that snapshot, not from git, so your own uncommitted edits survive. A task may still write any file it declares in `files`. `fa status` notes what was put back (`fa findings` records who tried), and lists anything a task changed **outside** its declared files: dropped - not committed, so it never lands, and kept as `.orch/results/<task>.undeclared.patch` - or, in a project without git, kept in place. `fa run` applies the project's list too; `--writable FILE` exempts a file.
 - **A task can define its own "done"** — `"verify": "./gradlew test --tests '*Parser*'"` in tasks.json (or `fa run --verify "..."`) runs in the task's workdir once the worker reports success, and only exit 0 counts. A failure goes back to the same worker, on the same lane, with the whole task and the command's output, for up to `--validate-rounds` checks; the ranking learns from the verified outcome, not the worker's claim. If it still fails past its rounds and the orchestrator retries it (`TASK_RETRIES`, 2 by default), the retry is told which check the earlier attempt failed and how, and whether that attempt's changes are still in the directory (in place) or gone (an isolated worktree is reset first); a first attempt is told nothing. `fa status` marks verified tasks and shows a failed command so you can run it yourself. Scope the command to its task: in a parallel run each worktree has only its own changes.
-- **The whole project, checked once a run lands** — `verify:` in `.orch/config.yaml` (say `npm test`, `dotnet test`, `./gradlew test`) is the project's own check. Each task's `verify` proves that task; two tasks can each pass theirs and still break each other. So once a run's tasks have landed, fa runs this where they landed, and when it fails sends one worker to fix it — with the check's output, the read-only files held, and the check itself as that worker's `verify`. It runs only when something new landed since it last ran. `fa status` shows how it ended, and a check nobody could fix fails the run. `FA_PROJECT_FIX=0` reports without fixing.
+- **The whole project, checked before a run lands** — `verify:` in `.orch/config.yaml` (say `npm test`, `dotnet test`, `./gradlew test`) is the project's own check. Each task's `verify` proves that task; two tasks can each pass theirs and still break each other. So once a run's tasks are done, fa runs this on the run's branch - exactly what would land - and when it fails sends one worker to fix it — with the check's output, the read-only files held, and the check itself as that worker's `verify`. It runs only when something new was done since it last ran. `fa status` shows how it ended, and a check nobody could fix fails the run and holds its work back on its branch. `FA_PROJECT_FIX=0` reports without fixing.
 - **A fresh checkout gets what git does not carry** — `setup:` in `.orch/config.yaml` (say `npm ci`, `pip install -e .`, `dotnet restore`) runs once in every new worktree before any task runs there: the run's own worktree, a pool slot, a `fa run` slot, and again in each when the line changes. A worktree has only what git carries: an ignored `.env` or `node_modules` has to come from `setup:` (say `npm ci && ln -sf ../../../.env .env`). What it installs stays between tasks (a slot with a setup is reset to HEAD keeping its ignored files), so a task's `verify` or the project check does not fail for a missing install. A failing setup is reported (`fa status`) and the tasks still run; `FA_SETUP_TIMEOUT` (1800s) bounds it.
 - **Category matters** — tasks declare a category (`coding`, `reasoning`, `research`, `general`, `fast`). The scheduler tracks which models succeed per category and ranks future picks accordingly. A model good at coding may be bad at research — the category keeps that signal separate.
 - **Complexity is optional context, not a gate (yet)** — a task can declare `"complexity": "trivial" | "standard" | "substantial"`. `fa dispatch` surfaces it (a hint when every task in a batch is trivial) but does not yet branch on it; a real batch-dispatch mode for grouping trivial tasks onto one lane is on the roadmap, not built.
@@ -600,6 +603,8 @@ Their constraints:
 ### Work that waits
 
 Some tasks can't be done yet: they need credentials you don't have, a service that isn't provisioned, or a decision only you can make. Mark them with a `blocked` field — they're never dispatched, never counted as failures, and anything depending on them waits with them. When you unblock them, `fa resume` picks them up. The coordinator should ask before assuming something is blocked.
+
+A task whose worker asked a question waits the same way, without anyone marking it: not dispatched again, not a failure, its dependents waiting with it, until `fa answer` (see Background work above).
 
 ### Handoffs
 
@@ -710,7 +715,8 @@ fa dispatch         # same check, against a task graph you already wrote
 |---------|--------------|
 | **Lane detection** | Discovers every credential your agents hold, attributes each model to its wallet |
 | **Parallel dispatch** | Runs independent tasks on separate lanes simultaneously |
-| **Isolated execution** | Runs tasks in git worktrees to prevent collisions (`--isolate`) — a small pool of worktrees is reused across tasks and runs instead of a fresh checkout/teardown per task |
+| **Its own branch, then it lands** | In a git project every run builds on its own branch in its own worktree, from the last commit, and lands on the branch it started from only when git can do it cleanly; your working directory is never written while it runs |
+| **Isolated execution** | Parallel tasks run in pool slots of their own, git worktrees reused across tasks and runs instead of a fresh checkout/teardown per task (`--isolate`, on by itself for parallel tasks) |
 | **Fallback chain** | Tries the next healthy lane when one fails — no manual intervention |
 | **Agent/harness ranking** | Learns which CLI actually gets results per category, and falls back to the next-best harness on the same wallet and model before trying anything else (`fa profile`) |
 | **Bucket circuit breaker** | Freezes a wallet after consecutive failures, skips all its models instantly |
@@ -724,8 +730,12 @@ fa dispatch         # same check, against a task graph you already wrote
 | **Crash-safe resume** | Append-only journal; resume any run after interruption, without redispatching a task whose child from a killed process is still running |
 | **Metered lanes** | Auto-includes copilot/cursor/agy when detected with credits, tried last |
 | **Validation gate** | Optional post-build syntax check with auto-fix loop (`--validate`) |
-| **Project check & push mode** | The project's own check (`verify:`) after every run, a failure sent to a worker; `mode: push` takes the work to a branch, a pull request and CI, and CI's failures back to a worker |
+| **Project check & push mode** | The project's own check (`verify:`) on every run's branch before it lands, a failure sent to a worker; `mode: push` takes the work to a branch, a pull request and CI, and CI's failures back to a worker |
 | **Handoffs** | Structured decisions + rejected + open block passed to dependents; no extra model call. A dependency that leaves no handoff gets a soft caution injected into its dependent's prompt instead of a silent gap |
+| **`read` lists** | A task names the files its worker opens first, from its own copy of the project, instead of having them pasted in; a path that will not be there refuses the plan before any agent starts |
+| **Decision log** | `.orch/decisions.md`, written by the coordinator, goes whole into every worker's prompt: what holds for every task is said once |
+| **Questions** | A worker that would have to guess asks instead (`---QUESTION---`); the task waits, the lane is not blamed, the rest runs on; `fa answer` answers, `--all` into the decision log |
+| **`fa review`** | What a run did, per task: how it ended and by which model, its check, its commit and files, what was dropped or put back, and whether the run landed |
 | **Findings** | Records what the tool noticed it handled badly; pasteable into issues, or filed directly with `fa findings --issue --post` (asks once before filing anything) |
 
 ## Capabilities
@@ -797,7 +807,7 @@ Each adapter identifies credentials, lists models (agent-prefixed TSV), and invo
 │   ├── plan.sh               goal -> task graph
 │   ├── orch.sh               task graph + journal-based resume
 │   └── lib/                  common.sh, deps.sh, adapters.sh, classify.sh, keys.sh, install.sh, quota.sh,
-│                             schedule.sh, jobs.sh, findings.sh, graph.sh, analyze.sh
+│                             schedule.sh, jobs.sh, findings.sh, graph.sh, analyze.sh, herdr.sh
 │       └── adapters/         one file per harness (opencode, kilo, hermes, copilot, cursor, agy, pi)
 ├── data/model-seed.json      OPTIONAL cold-start opinion - hand-edit or generate from
 │                             a leaderboard; delete it and nothing breaks (see its own
@@ -816,13 +826,14 @@ Each adapter identifies credentials, lists models (agent-prefixed TSV), and invo
 ~/.local/state/free-agents/buckets.json   wallets + health   GLOBAL (learned)
 <project>/.orch/tasks.json                task graph        PER PROJECT (committed)
 <project>/.orch/config.yaml               project mode      PER PROJECT (committed)
+<project>/.orch/decisions.md              decision log      PER PROJECT (committed)
 <project>/.orch/journal.ndjson            append-only log   PER PROJECT
 <project>/.orch/results/                  agent transcripts PER PROJECT
 <project>/.orch/handoffs/                 task handoffs     PER PROJECT
-<project>/.orch/worktrees/                isolated worktrees PER PROJECT (temp; push mode's run/ too)
+<project>/.orch/worktrees/                worktrees         PER PROJECT (temp: the run's run/, pool slots, fa run's solo-N)
 <project>/.orch/history/                  earlier plans' journals PER PROJECT (gitignored)
 <project>/.orch/jobs/                     background jobs   PER PROJECT (gitignored)
-<project>/.orch/learnings.md              patterns from runs PER PROJECT (gitignored)
+<project>/.orch/learnings.md              patterns from runs PER PROJECT (fa analyze --learnings)
 ```
 
 A new plan starts a new journal: `fa orch run` (or `fa dispatch`) on a plan other than the one the journal belongs to moves it to `.orch/history/`, so a new plan's task never reads as done because an older plan had a task with the same id. `fa resume`, and running the same plan again, keep it — done tasks stay done.
@@ -860,6 +871,8 @@ CI runs the same suite on every push to master and every pull request, on Ubuntu
 
 ## Pitfalls
 
+- **Commit what a worker must see.** A run works in a copy made from your last commit, so a file that is only in your working directory - new, or changed and not committed - does not exist for its workers. A `read` path that is not committed refuses the plan; anything else is simply missing.
+- **Stay on the branch a run started from.** It lands there when it ends; if you switched branch, or have an uncommitted change in a file the run changed, it does not land: the work waits on its branch, and `fa status` says why and gives the `git merge`.
 - **Declare every file a task writes.** Under the read-only list, a new file a worker creates in a protected path (a test it wasn't told to write) is removed, and in a worktree any change outside the declared files is dropped at merge - reported in `fa status` and kept as a patch, but not applied. A project created before read-only files existed has no `readonly:` line in `.orch/config.yaml`: add one (see a new project's config for the default).
 - These CLIs **exit 0 on hard failures** (hermes returns 0 on HTTP 404 and on a billing refusal). Classify on output, never on exit code.
 - **Containment differs per agent**: `opencode --dir`, `kilo --dir`, and hermes via `HOME`.

@@ -10,6 +10,15 @@ gate, planning and dispatching is the coordinator's job, not yours - and fa
 enforces it: `fa run`, `fa dispatch`, `fa plan` and `orch.sh` refuse to start
 inside a worker (exit 6). Do the work, verify it, write the exit report.
 
+Two things in your prompt come from the coordinator and bind you. A
+`=== DECISIONS ===` block is the project's decision log: what holds for every
+task, so follow it. A `=== IF YOU WOULD HAVE TO GUESS ===` block lets you ask:
+when the task cannot be done without a decision that is not yours to make, do
+not guess and do not do part of it - change nothing and end your reply with a
+line that says only `---QUESTION---`, then the question, the options you see
+and the one you would choose. A reply that asks is not taken as work; the
+coordinator answers and the task runs again with the answer.
+
 ## Default: work directly
 
 Read what you need, edit, verify, report. No skills, no subagents, no ceremony.
@@ -65,18 +74,27 @@ this actually orchestrates is `fa dispatch`'s call, not a mode you declare here
 — see Phase 2.
 
 ### Phase 1 — Plan in ONE context
-Produce a task graph. Every task is **self-contained**: it carries its own spec and
-never assumes the worker has seen the repo, the conversation, or another task.
+Produce a task graph. Every task carries its own spec: everything no file says.
+The worker works in a copy of the project - your last commit, plus what the run
+has committed - and can open any file in it, but it has not seen the
+conversation, the goal or another task's output. Name what it must read first
+in `read` instead of quoting it, and put what holds for **every** task in the
+decision log (`.orch/decisions.md`), which every worker is given, instead of
+repeating it in each prompt.
 
 ```json
 { "tasks": [
     { "id": "api",
-      "prompt": "<self-contained spec: what to build, the interface contract, what NOT to touch>",
+      "prompt": "<what no file says: what to build, the interface contract, what NOT to touch>",
       "deps": [],
       "files": ["src/api.js"],
+      "read": ["docs/api.md", "src/db.js"],
       "category": "coding",
       "verify": "npm test -- api" } ] }
 ```
+
+Each `read` path must be committed, or in `files` of a task this one depends
+on - the run refuses to start otherwise, and says which.
 
 `files` is not documentation — the runner refuses to run overlapping tasks
 concurrently, and it verifies afterwards that the declared files exist.
@@ -103,16 +121,20 @@ is explicitly rejected elsewhere in this project's own design notes, and a
 ### Phase 1b — Keep the small work
 
 Do not dispatch everything. Take the small, quick, context-heavy tasks yourself
-and give the lanes the substantial, self-contained ones. Your context is already
-loaded; a worker starts cold, on a weaker model, and cannot ask you anything.
-**If writing the spec would take as long as doing the work, do the work.**
+and give the lanes the substantial, well-bounded ones. Your context is already
+loaded; a worker starts cold, on a weaker model. It can stop and ask, but each
+question is a round trip through you, and a task that waits on one holds up
+everything that depends on it. **If writing the spec would take as long as
+doing the work, do the work.**
 
 ### Phase 2 — Dispatch
 ```sh
 fa dispatch     # decides DIRECT vs ORCHESTRATE for real (see "The gate" above),
                 # and dispatches fa orch run itself when it decides ORCHESTRATE
-fa status       # progress, from the journal
-fa resume       # after any interruption
+fa status       # progress, from the journal - and any question a worker asked
+fa answer api "uuid4 strings"   # answer it (--all: into the decision log, for every task)
+fa resume       # after any interruption, or once a question is answered
+fa review       # what the last run did, per task: how it ended, its commit, its files
 ```
 If `fa dispatch` prints `-> DIRECT`, the mechanical check did not confirm a real
 split (or there is nowhere to run one) — do Phase 1's tasks yourself instead of
@@ -124,17 +146,22 @@ you specify.
 To stay available to the user while work runs, add `--detach`: `fa dispatch
 --detach` (or `fa run --detach "task"` for a single task) returns at once with a
 job id and runs it in the background - the whole plan, whatever the split; a
-chain simply runs one task at a time. Check on it with `fa jobs` / `fa status`,
-and do not edit the files it lists until it ends. Keep quick work for yourself:
+chain simply runs one task at a time. Check on it with `fa jobs` / `fa status`.
+It works in its own copy, so your working directory is yours meanwhile - but
+keep out of the files it lists until it ends, or its work cannot land cleanly. Keep quick work for yourself:
 a worker starts cold, on a free model, without your conversation. The pasted
 coordinator prompt (`prompts/coordinator.md`, "I direct, you stay available")
 makes this the default for anything slower than a reply, and has you run
 `fa jobs --news` at the start of every reply to catch what has finished.
 
 ### Phase 3 — Review and integrate
-Run the declared verification (tests, lint, build). Review by **diff and test
-output**, not by re-reading the repo. Do not re-architect a worker's code — fix
-integration gaps only. Escalate real blockers.
+Start from `fa review`: per task how it ended, which model wrote it, whether its
+own check passed, its commit and the files it changed; then the project check
+and whether the run **landed** on your branch - or, if it did not, why, and the
+`git merge` that takes it. Then review by **diff and test output**, not by
+re-reading the repo, and not by what a worker says it did. Do not re-architect a
+worker's code — fix integration gaps only. Answer a waiting question
+(`fa answer`) or escalate it; escalate real blockers.
 
 ## Task categories
 
@@ -157,15 +184,24 @@ done:
 
 ```yaml
 # .orch/config.yaml
-mode: strict      # the work lands in the project, for review (default)
+mode: strict      # the run lands on your branch, when git can do it cleanly (default)
 # mode: local     # the same, and nothing ever touches a remote
 # mode: push      # fa pushes the run's branch and opens a pull request
 automerge: false  # push mode: merge it once its checks pass
-verify: npm test  # the project's own check, run once a run's tasks land
+verify: npm test  # the project's own check, on what the run will land
+# setup: npm ci   # what a fresh checkout needs before a task runs in it
+# decisions: docs/decisions.md   # the decision log (default .orch/decisions.md)
+ask: yes          # a worker that would have to guess asks; no: it decides
 ```
 
-- **strict** (default) and **local**: the work lands in the project; nothing is
-  pushed.
+- In a git project every run builds on its own branch, `fa/<time>`, in its own
+  worktree, from your last commit; your working directory is not touched while
+  it runs.
+- **strict** (default) and **local**: at the end the run **lands** on the
+  branch you started from - a fast-forward, or a merge commit when your branch
+  moved and git says the two merge cleanly. Otherwise (a conflict, an
+  uncommitted change of yours in a file it changed, a failed project check) it
+  waits on its branch, and `fa status` says why. Nothing is pushed.
 - **push**: after the run, fa itself pushes the run's branch (built in its own
   worktree), opens the pull request, waits for CI and sends what fails back to
   a worker.
@@ -176,15 +212,22 @@ A worker never pushes, opens a pull request or merges anything, in any mode:
 fa does that, after the run, in push mode. A task that seems to need it is the
 wrong task.
 
-## Parallel isolation
+## Isolation
 
-When the orchestrator runs multiple tasks with disjoint file sets, it may run each
-in its own git worktree (enabled with `--isolate` or auto-detected). In isolation:
+In a git project a worker never works in the user's directory. A run builds in
+its own worktree (`.orch/worktrees/run`), and when the orchestrator runs tasks
+with disjoint file sets in parallel, each gets a pool slot of its own
+(`.orch/worktrees/pool-N`). As a worker:
 
-- You work in a separate copy of the repository, branched from HEAD.
+- You work in a separate copy of the repository: the last commit, plus what
+  this run has committed before you.
+- Files the user has not committed - an ignored `.env`, say - are not there,
+  unless the project's `setup:` puts them in.
 - You do NOT have access to push, pull, or interact with remote repositories.
-- Focus ONLY on the task you were given.
-- Your changes will be merged back when you complete successfully.
+- Focus ONLY on the task you were given, and only on the files it declares:
+  anything else you change is dropped, kept aside as a patch.
+- Your declared files are committed and merged back when you complete
+  successfully.
 
 ## Exit report
 
@@ -209,7 +252,8 @@ nothing, so the goal is not to minimise words — it is to keep independent wall
 busy and never to stack work onto one.
 
 - Keep Phase 0/1 small: plan ≤10 lines, specs ≤6 lines each.
-- Never re-read the whole repo per task; the spec carries what the task needs.
+- Never re-read the whole repo per task: the spec carries what no file says,
+  `read` names the files to start from, and the decision log what holds for all.
 - A task that fails on every lane is a bad task, not a bad wallet. Rewrite the spec.
 
 ## Working on free models

@@ -128,8 +128,9 @@ context-heavy tasks yourself and give the lanes the substantial, self-contained
 ones.
 
 Your context is already loaded and already paid for. A worker starts cold: it
-re-reads a spec it has never seen, on a weaker free model, and it cannot ask you
-anything. So a one-line fix, a rename, a config tweak or a glue file costs a lane
+re-reads a spec it has never seen, on a weaker free model, and anything it has
+to ask costs a round trip: it stops, and its task waits for your answer. So a
+one-line fix, a rename, a config tweak or a glue file costs a lane
 more than it costs you — and every lane you leave free is one more substantial
 task running in parallel.
 
@@ -190,8 +191,9 @@ shows each question (`ASKED`), with the options the worker saw and its pick.
 - When the answer holds beyond that one task, add `--all`: it goes into the
   decision log as well, and every worker gets it from then on. Word it so it
   stands on its own.
-- A run still going takes the answer up and runs the task again; one that has
-  ended needs `.free-agents/bin/fa resume`.
+- A run still going takes the answer up and runs the task again. Once it has
+  ended, `.free-agents/bin/fa dispatch --detach` starts what is left in the
+  background: it replays the journal, so only the unfinished tasks run.
 - A question is a fact about the spec. If a task asked, the next spec of its
   kind says what it asked.
 

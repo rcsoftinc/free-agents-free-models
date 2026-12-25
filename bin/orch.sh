@@ -47,8 +47,10 @@ set -euo pipefail
 #   task runs in it (npm ci), once per new worktree; mode: push takes the work
 #   to a branch and a pull request, and what CI reports back to a worker.
 #
-# Exit: 0 all tasks done (and checked) | 1 a task failed, the project check
-#       failed, or - push mode - the push or CI failed | 3 setup error
+# Exit: 0 nothing failed - a task blocked or waiting on a question is not a
+#       failure (fa status lists them) | 1 a task failed, the project check
+#       failed, the work did not land, or - push mode - the push or CI failed
+#       | 3 setup error
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LOG_TAG=orch
@@ -2380,6 +2382,7 @@ cmd_status() {
 #   tasks.json      YES - it is the specification, and it is what makes a run
 #                   repeatable on someone else's machine (with their own lanes).
 #   config.yaml     YES - project autonomy mode (strict/push/local).
+#   decisions.md    YES - the decision log every worker's prompt carries.
 #   journal.ndjson  NO  - a record of what happened on ONE machine. Committing it
 #                   guarantees conflicts and reproduces nothing: which wallet
 #                   served a task is not a property of the project.

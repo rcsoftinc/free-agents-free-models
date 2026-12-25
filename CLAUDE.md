@@ -82,6 +82,11 @@ buckets, nothing else.
   by ordering — this repo has been bitten twice (a stale coordinator playbook
   under `.opencode/`, and `.orch/.gitignore`). If you find yourself writing a
   second definition of something, don't.
+- **Workers share context through the coordinator, never with each other.** The
+  decision log goes to every worker and only the coordinator writes it; a worker
+  that would have to guess asks, and its reply is not work until it is answered.
+  A channel between workers would let one worker's confident mistake reach all
+  of them, with nobody deciding.
 
 ## The tooling
 

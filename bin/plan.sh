@@ -263,7 +263,9 @@ while [[ $try -lt $MAX_TRIES ]]; do
   try=$((try+1))
   log "planning attempt ${try}/${MAX_TRIES}"
   set +e
-  "${HERE}/run.sh" -c reasoning -w "$WORKDIR" - < "$tmp" > "${tmp}.raw" 2>"${tmp}.err"
+  # The decision log binds the plan too: a planner that knows "money is integer
+  # cents" writes tasks that say so.
+  "${HERE}/run.sh" -c reasoning -w "$WORKDIR" --decisions "$(decisions_path "$WORKDIR")" - < "$tmp" > "${tmp}.raw" 2>"${tmp}.err"
   rc=$?
   set -e
   if [[ $rc -ne 0 ]]; then

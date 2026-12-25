@@ -20,6 +20,7 @@ set -euo pipefail
 #     orch.sh status                   progress from the journal
 #     orch.sh solo RUN.SH-ARGS...      one prompt in its own copy (fa run)
 #     orch.sh review                   what the last run did, per task
+#     orch.sh answer TASK ANSWER [--all]   answer a worker's question (--all: for every task)
 #
 #   TASKS.json:
 #     { "tasks": [
@@ -231,10 +232,31 @@ task_blocked() { # $1=id -> reason, or empty
 # and a cycle is a graph this tool explicitly supports detecting, so the guard is
 # not defensive, it is required. An unguarded version hung instead of reporting a
 # deadlock, which is strictly worse than the behaviour it replaced.
+# A question a worker asked instead of doing the task (run.sh --ask) that has
+# no answer yet: the task waits for one, like a blocked task, and so does
+# everything downstream of it. `fa answer` journals the answer; the task's
+# next attempt is given every question it asked and its answer.
+task_question() { # $1=id -> its open question, or nothing
+  [[ -f "$JOURNAL" ]] || return 0
+  jq -rs --arg t "$1" '[.[] | select(.task == $t and (.event == "asked" or .event == "answered"))]
+                       | last // empty | select(.event == "asked") | .question // empty' "$JOURNAL" 2>/dev/null
+  return 0
+}
+task_waiting() { # $1=id -> why it waits on you: its "blocked" reason, or its question; or nothing
+  local r; r="$(task_blocked "$1")"
+  if [[ -n "$r" ]]; then printf '%s' "$r"; return 0; fi
+  r="$(task_question "$1" | head -1)"
+  [[ -n "$r" ]] && printf 'it asked: %s' "$r"
+  return 0
+}
+asks_enabled() { # `ask: no` in config.yaml: a worker guesses instead of asking
+  case "$(project_setting ask | tr '[:upper:]' '[:lower:]')" in no|off|false|0) return 1 ;; esac
+  return 0
+}
 is_halted() { # $1=id  $2=visited (internal)
   local seen=" ${2:-} "
   case "$seen" in *" $1 "*) return 1 ;; esac
-  [[ -n "$(task_blocked "$1")" ]] && return 0
+  [[ -n "$(task_waiting "$1")" ]] && return 0
   local d
   while IFS= read -r d; do
     [[ -z "$d" ]] && continue
@@ -392,6 +414,15 @@ build_prompt() { # $1=task id
   done < <(task_reads "$id")
   if [[ -n "$reads" ]]; then
     ctx+="Read these first, yourself, before you change anything. They are in your working directory, and the task below builds on them without repeating them:"$'\n'"${reads}"$'\n'
+  fi
+
+  # What an earlier attempt asked instead of doing the task, and the answer:
+  # it decides the question, so this attempt does not ask it again.
+  local qa=""
+  [[ -f "$JOURNAL" ]] && qa="$(jq -r --arg t "$id" \
+    'select(.task == $t and .event == "answered") | "Q: \(.question)\nA: \(.answer)\n"' "$JOURNAL" 2>/dev/null)"
+  if [[ -n "$qa" ]]; then
+    ctx+="An earlier attempt at this task asked instead of doing it, and was answered. The answers decide those questions - do not ask them again:"$'\n'"${qa}"$'\n\n'
   fi
 
   if [[ -n "$(dependents_of "$id")" ]]; then
@@ -649,7 +680,9 @@ undeclared_changes() { # $1=dir $2=dirty_state before $3=task -> paths, one per 
 
 revert_paths() { # $1=dir, rest=paths -> each back to its last commit, or gone if it has none
   local dir="$1" f others; shift
-  others="$(jq -r '.tasks[] | (.files // [])[]' "$TASKS_FILE" 2>/dev/null | sed 's#^\(\./\)*##' | sort -u)"
+  # REVERT_FOR=<task>: that task's own files go back too (put_aside).
+  others="$(jq -r --arg me "${REVERT_FOR:-}" '.tasks[] | select(.id != $me) | (.files // [])[]' "$TASKS_FILE" 2>/dev/null \
+            | sed 's#^\(\./\)*##' | sort -u)"
   for f in "$@"; do
     [[ -z "$f" ]] && continue
     grep -qxF -- "$f" <<<"$others" && continue
@@ -661,6 +694,25 @@ revert_paths() { # $1=dir, rest=paths -> each back to its last commit, or gone i
     fi
   done
   return 0
+}
+
+# What a task that asked had changed: kept as a patch, and put back where the
+# next task or the project check would see it - on the run's branch. A pool
+# slot is reset before its next task; your own directory (in place) is not
+# touched. Its own files go back; another task's - perhaps in progress beside
+# it - stay.
+put_aside() { # $1=dir $2=dirty_state before $3=task $4=pool slot, or empty -> the patch, relative to the project, or nothing
+  local dir="$1" id="$3" patch changed=()
+  mapfile -t changed < <(comm -13 <(printf '%s\n' "$2" | sort) <(dirty_state "$dir" | sort) \
+                         | cut -d' ' -f2- | grep -vE '^(\.orch|\.free-agents)/' || true)
+  [[ ${#changed[@]} -gt 0 && -n "${changed[0]}" ]] || return 0
+  patch="${RESULTS}/${id}.asked.patch"
+  git -C "$dir" add -N -- "${changed[@]}" >/dev/null 2>&1 || true
+  git -C "$dir" diff -- "${changed[@]}" > "$patch" 2>/dev/null || true
+  if [[ -z "$4" && "$dir" != "$PROJECT" ]]; then
+    REVERT_FOR="$id" revert_paths "$dir" "${changed[@]}"
+  fi
+  printf '%s' "${patch#"${PROJECT}"/}"
 }
 
 deps_met() { # $1=task
@@ -762,9 +814,12 @@ run_task() { # $1=task id ; runs in a subshell as a background job
   # anything merges back.
   verify_cmd="$(task_field "$id" verify)"
   [[ -n "$verify_cmd" ]] && verify_args=(--verify "$verify_cmd")
+  # The decision log, and leave to ask instead of guessing.
+  local ask_args=(--decisions "$(decisions_path "$PROJECT")")
+  asks_enabled && ask_args+=(--ask)
   FA_TASK_ID="$id" FA_LEASED_SIGNAL="${RESULTS}/${id}.leased" \
     "$RUN_SH" -c "$category" -w "$workdir" $validate_flag "${verify_args[@]}" \
-    "${ro_args[@]}" "$prompt" >"$out" 2>"${RESULTS}/${id}.err"
+    "${ro_args[@]}" "${ask_args[@]}" "$prompt" >"$out" 2>"${RESULTS}/${id}.err"
   rc=$?
   set +e
   meta="$(sed -n 's/^---RUN-META--- //p' "${RESULTS}/${id}.err" | tail -1)"
@@ -774,6 +829,24 @@ run_task() { # $1=task id ; runs in a subshell as a background job
   restored="$(sed -n 's/^---PROTECTED-RESTORED--- //p' "${RESULTS}/${id}.err" \
               | jq -rs 'add // [] | unique | join(" ")' 2>/dev/null)"
   [[ -n "$restored" ]] && journal protected "$id" "files=${restored}"
+
+  # It asked instead of doing the task: nothing it changed is work. Put aside -
+  # a patch, and on the run's branch put back - and the task waits for an
+  # answer, with everything downstream of it.
+  if [[ $rc -eq 7 ]]; then
+    local q aside
+    q="$(jq -r '.question // ""' <<<"${meta:-null}" 2>/dev/null)"
+    [[ -n "$q" ]] || q="$(question_of < "$out")"
+    printf '%s\n' "$q" > "${RESULTS}/${id}.question"
+    aside="$(put_aside "$workdir" "$before_dirty" "$id" "$wt_slot")"
+    journal asked "$id" "question=${q}" \
+      "bucket=$(jq -r '.bucket // ""' <<<"${meta:-null}")" \
+      "model=$(jq -r '.model // ""' <<<"${meta:-null}")" \
+      "agent=$(jq -r '.agent // ""' <<<"${meta:-null}")" \
+      ${aside:+"aside=${aside}"}
+    wt_pool_release
+    return 7
+  fi
 
   # And whatever it changed that it never declared.
   local undeclared fate patch=""
@@ -1702,6 +1775,14 @@ cmd_run() {
     die "$(grep -c . <<<"$unreadable") \"read\" path(s) in $TASKS_FILE cannot be read - fix them, then run again"
   fi
   log "project=$PROJECT  parallel=$width  mode=$mode  isolate=$ISOLATE${RUN_BRANCH:+  branch=$RUN_BRANCH}"
+  # Every task's prompt carries the decision log, whole.
+  local dlog dsize; dlog="$(decisions_path "$PROJECT")"
+  if [[ -s "$dlog" ]]; then
+    dsize=$(( $(wc -c < "$dlog") / 4 ))
+    log "decision log: ${dlog#"${PROJECT}"/} (~${dsize} tokens), in every task's prompt"
+    [[ $dsize -gt ${FA_DECISIONS_WARN_TOKENS:-1500} ]] \
+      && log "  it is large: it goes to every worker, so keep it to decisions - the reasons belong elsewhere"
+  fi
 
   declare -A ATTEMPTS=() PIDS=() RUNNING=() LANEWAIT=()
   # Reconstruct the retry budget from the journal, so a resume after a crash
@@ -1848,6 +1929,10 @@ cmd_run() {
     if [[ $rc -eq 0 ]]; then
       unset 'LANEWAIT[$finished]'
       log "done $finished"
+    elif [[ $rc -eq 7 ]]; then
+      # Not a failure and no retry: it waits for an answer, and what depends
+      # on it with it. Answered while this run is going, it runs again in it.
+      log "ASKED $finished - it waits for an answer: $(task_question "$finished" | head -1)"
     elif [[ $rc -eq 5 ]]; then
       # All lanes were busy. Nothing was tried, so this costs no retry budget -
       # but back off so a task that keeps losing the race does not spin.
@@ -1873,15 +1958,27 @@ cmd_run() {
   log "complete: $(completed_tasks | grep -c . || true) done, ${nfail} failed$([[ ${nskip:-0} -gt 0 ]] && echo ", ${nskip} skipped (when clause)")$([[ ${nhalt:-0} -gt 0 ]] && echo ", ${nhalt} waiting on you")"
   if [[ "${nhalt:-0}" -gt 0 ]]; then
     log ""
-    log "Waiting on you - these were never attempted:"
-    local h r
+    local h r q l nask=0 nblock=0
+    while IFS= read -r h; do
+      [[ -n "$h" && -n "$(task_question "$h")" ]] && nask=$((nask+1))
+    done < <(halted_tasks)
+    if [[ $nask -gt 0 ]]; then log "Waiting on you:"
+    else log "Waiting on you - these were never attempted:"; fi
     while IFS= read -r h; do
       [[ -z "$h" ]] && continue
-      r="$(task_blocked "$h")"
-      if [[ -n "$r" ]]; then log "  $h — $r"
+      r="$(task_blocked "$h")"; q="$(task_question "$h")"
+      if [[ -n "$r" ]]; then log "  $h — $r"; nblock=$((nblock+1))
+      elif [[ -n "$q" ]]; then
+        log "  $h asked:"
+        while IFS= read -r l; do log "      ${l}"; done <<<"$q"
       else log "  $h — blocked by a dependency above"; fi
     done < <(halted_tasks)
-    log "When it is unblocked: remove the \"blocked\" field from .orch/tasks.json, then fa resume"
+    if [[ $nask -gt 0 ]]; then
+      log "${nask} question(s) waiting on you - answer each: fa answer <task> \"<answer>\" (--all adds it to the decision log, for every task), then fa resume"
+    fi
+    if [[ $nblock -gt 0 || $nask -eq 0 ]]; then
+      log "When it is unblocked: remove the \"blocked\" field from .orch/tasks.json, then fa resume"
+    fi
   fi
   # What landed, checked together (project_check), and in push mode taken to a
   # pull request (push_finish).
@@ -1949,11 +2046,22 @@ review_task_line() { # $1=task id -> its lines
   elif grep -qxF -- "$id" <<<"$(skipped_tasks)"; then
     printf '%-14s skipped: its "when" clause said not to run\n' "$id"
   elif is_halted "$id"; then
-    local r; r="$(task_blocked "$id" || true)"
-    printf '%-14s waiting on you: %s\n' "$id" "${r:-blocked by a dependency above}"
+    local r q; r="$(task_blocked "$id" || true)"; q="$(task_question "$id")"
+    if [[ -z "$r" && -n "$q" ]]; then
+      printf '%-14s waiting on you: it asked instead of doing it - fa answer %s "<answer>"\n' "$id" "$id"
+      printf '%s\n' "$q" | sed 's/^/               /'
+      jq -r 'select(.event == "asked") | select((.aside // "") != "") | "               what it changed is not work, kept apart: git apply \(.aside)"' \
+        <<<"$ev" 2>/dev/null | tail -1
+    else
+      printf '%-14s waiting on you: %s\n' "$id" "${r:-blocked by a dependency above}"
+    fi
   else
     printf '%-14s not run yet\n' "$id"
   fi
+  # The questions it asked, and what it was told: decisions its work rests on.
+  jq -r 'select(.event == "answered")
+         | "               asked: \(.question | split("\n")[0] | .[0:80])\n                 answered: \(.answer | split("\n")[0] | .[0:80])"' \
+    <<<"$ev" 2>/dev/null
   # What fa dropped or put back, for this task.
   jq -r 'select(.event == "undeclared")
          | "               not its files, \(.fate)\(if (.patch // "") != "" then " (patch: \(.patch))" else "" end): \(.files)"' \
@@ -2018,10 +2126,52 @@ cmd_review() {
 # lands nothing: what it changed is kept as a patch. Several at once each take
 # a slot of their own. Without git, or with FA_IN_PLACE=1, it works in your
 # directory as before.
+# ----------------------------------------------------------------- answer --
+# A worker asked instead of guessing (run.sh --ask); whoever coordinates the
+# run answers. The answer is journalled with its question, and the task's next
+# attempt is given both - a run still going picks it up at once, otherwise
+# `fa resume`. With --all the answer also goes into the decision log, which
+# every task's prompt carries: one question answered once, for every worker.
+cmd_answer() { # $1=task, then the answer (or - to read it from stdin), and --all
+  refuse_if_worker "fa answer"
+  local id="" all=0 words=() a q
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --all) all=1; shift ;;
+      -h|--help) printf 'usage: fa answer <task> "<answer>" [--all]\n  answer - reads it from stdin; --all adds it to the decision log, for every task\n'; return 0 ;;
+      *) if [[ -z "$id" ]]; then id="$1"; else words+=("$1"); fi; shift ;;
+    esac
+  done
+  [[ -n "$id" && ${#words[@]} -gt 0 ]] || die 'usage: fa answer <task> "<answer>" [--all]  (fa status shows the questions)'
+  if [[ "${words[*]}" == "-" ]]; then a="$(cat)"; else a="${words[*]}"; fi
+  [[ -n "${a//[[:space:]]/}" ]] || die "the answer is empty"
+  [[ -f "$TASKS_FILE" ]] && task_ids | grep -qxF -- "$id" || die "no task \"${id}\" in ${TASKS_FILE}"
+  q="$(task_question "$id")"
+  [[ -n "$q" ]] || die "${id} has no question waiting - fa status shows what does"
+  journal answered "$id" "question=${q}" "answer=${a}"
+  if [[ $all -eq 1 ]]; then
+    local log_file; log_file="$(decisions_path "$PROJECT")"
+    mkdir -p "$(dirname "$log_file")"
+    if [[ ! -s "$log_file" ]]; then
+      printf '%s\n' "# Decisions" "" \
+        "What holds for every task in this project. fa puts this file into every" \
+        "worker's prompt, so keep it to decisions, one per line, and edit it by hand" \
+        "when one changes." "" > "$log_file"
+    fi
+    printf -- '- %s  (%s asked: %s)\n' "$(tr '\n' ' ' <<<"$a" | sed 's/ *$//')" "$id" \
+      "$(head -1 <<<"$q" | cut -c1-100)" >> "$log_file"
+    log "added to the decision log, for every task from now on: ${log_file#"${PROJECT}"/}"
+  fi
+  log "answered ${id} - a run still going runs it again with the answer; otherwise: fa resume"
+}
+
 cmd_solo() { # run.sh arguments
   local ro=() g why
   while IFS= read -r g; do [[ -n "$g" ]] && ro+=(--readonly "$g"); done \
     < <(project_readonly_globs "$PROJECT")
+  # The decision log, and leave to ask: a question ends the run, nothing lands.
+  ro+=(--decisions "$(decisions_path "$PROJECT")")
+  asks_enabled && ro+=(--ask)
   why="$(in_place_reason "$PROJECT")"
   if [[ -n "$why" ]]; then
     [[ "$why" == FA_IN_PLACE=1 ]] || log "in place: the worker changes your working directory itself - ${why}"
@@ -2052,6 +2202,16 @@ cmd_solo() { # run.sh arguments
   rc=${PIPESTATUS[0]}
   set -e
   local changes; changes="$(git -C "$dir" status --porcelain --untracked-files=all -- . ':(exclude).orch' 2>/dev/null || true)"
+  if [[ $rc -eq 7 ]]; then
+    log "nothing lands: the worker asked instead of doing it (above). Put the answer in the prompt and run it again."
+    if [[ -n "$changes" ]]; then
+      local patch="${RESULTS}/run-${stamp}.patch"
+      git -C "$dir" add -A -N -- . ':(exclude).orch' >/dev/null 2>&1 || true
+      git -C "$dir" diff -- . ':(exclude).orch' > "$patch" 2>/dev/null || true
+      log "what it changed is not work, kept apart: git apply ${patch#"${PROJECT}"/}"
+    fi
+    wt_pool_release; return 7
+  fi
   if [[ -z "$changes" ]]; then
     [[ $rc -eq 0 ]] && log "the worker changed nothing - nothing to land"
     wt_pool_release; return "$rc"
@@ -2188,13 +2348,19 @@ cmd_status() {
   # A deadlocked run leaves tasks that will never become runnable. Listing them
   # as "pending" reads as "waiting its turn", which is the wrong thing to
   # believe - nothing is going to move without a change to the graph.
-  local h r
+  local h r q
   while IFS= read -r h; do
     [[ -z "$h" ]] && continue
-    r="$(task_blocked "$h")"
+    r="$(task_blocked "$h")"; q="$(task_question "$h")"
     if [[ -n "$r" ]]; then printf '  WAITING  %s  — %s\n' "$h" "$r"
+    elif [[ -n "$q" ]]; then
+      printf '  ASKED    %s  — answer it: fa answer %s "<answer>"\n' "$h" "$h"
+      printf '%s\n' "$q" | sed 's/^/             /'
     else printf '  WAITING  %s  — blocked by a dependency\n' "$h"; fi
   done < <(halted_tasks 2>/dev/null)
+  jq -r 'select(.event=="answered")
+         | "  answered \(.task): \(.question | split("\n")[0] | .[0:70]) -> \(.answer | split("\n")[0] | .[0:70])"' \
+     "$JOURNAL" 2>/dev/null || true
   jq -r 'select(.event=="deadlock")
          | "  BLOCKED  \(.blocked // "?")  (cycle, unknown dependency id, or a failed prerequisite)"' \
      "$JOURNAL" 2>/dev/null | tail -1
@@ -2234,7 +2400,7 @@ write_orch_gitignore() {
     return 0
   fi
   cat > "${ORCH_DIR}/.gitignore" <<'EOF'
-# Commit tasks.json and config.yaml - they are the specification.
+# Commit tasks.json, config.yaml and decisions.md - they are the specification.
 # Everything else here is a record of one machine's run.
 journal.ndjson
 results/
@@ -2297,6 +2463,15 @@ verify:
 # For example: npm ci | pip install -e . | dotnet restore
 #              npm ci && ln -sf ../../../.env .env
 # setup:
+
+# The decision log: what holds for every task, put into every worker's prompt
+# (default .orch/decisions.md). Write it yourself, or let `fa answer --all`
+# add an answer to it. Keep it to decisions - it is read on every task.
+# decisions: docs/decisions.md
+
+# A worker that would have to guess asks instead: it stops, and the task waits
+# for `fa answer`. no: workers make the call themselves.
+ask: yes
 EOF
     log "created ${ORCH_DIR}/config.yaml (mode: strict)"
   fi
@@ -2311,6 +2486,7 @@ CMD="${1:-}"; shift || true
 # `solo` takes run.sh's arguments as they are - none of them are orch.sh's.
 if [[ "$CMD" == solo ]]; then cmd_solo "$@"; exit $?; fi
 if [[ "$CMD" == review ]]; then cmd_review; exit 0; fi
+if [[ "$CMD" == answer ]]; then cmd_answer "$@"; exit $?; fi
 # Before the option loop: a positional after `run` is copied over tasks.json
 # right there, and a worker must not get even that far (common.sh).
 case "$CMD" in run|resume) refuse_if_worker "orch.sh $CMD" ;; esac

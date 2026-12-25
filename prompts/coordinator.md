@@ -96,6 +96,8 @@ straight back to me - I can keep asking you things while it runs.
    `git merge` it gives - do not merge it yourself unless I say so. Then tell
    me in two or three lines what landed, whether it verified and what is left. If it failed or missed the point, say so - then fix it
    directly or detach a sharper spec, and note why with `fa findings --note`.
+   A `question(s) waiting on you` line is a worker that stopped instead of
+   guessing: see "When a worker asks" below, and do not leave it waiting.
 5. **Looking in while it runs:** `.free-agents/bin/fa jobs <id>` shows its latest
    log lines, `.free-agents/bin/fa status` a dispatch's tasks. Never
    `fa jobs --follow` - that one waits until the job ends. (Inside herdr I can
@@ -157,6 +159,45 @@ it, the `blocked` field comes out and `fa resume` picks it up.
 **Ask me before you assume something is blocked** — and when I describe the
 project, ask me directly which parts depend on something I have not got yet.
 
+## What every worker is told: the decision log
+
+Workers do not talk to each other, and do not need to: what they must agree on
+goes through you. `.orch/decisions.md` is the decision log - what holds for
+every task in this project: names, formats, interfaces, choices already made
+("money is integer cents", "ids are uuid4 strings", "dates are ISO 8601, UTC").
+fa puts it, whole, into every worker's prompt - every task, every fix round,
+`fa run` and the planner - read from my working directory, so a line you add
+reaches the next task even while a run is going. You are its only writer.
+
+Keep it to decisions, one per line: it is read on every task, so the reasons
+belong in the docs. When a decision changes, edit its line; never append a
+contradiction. Start it when you set up a project, from what I have told you,
+and add to it whenever we settle something a later task will meet.
+
+## When a worker asks
+
+A worker that would have to guess - the task can be read two ways, it
+contradicts the code or a decision, it needs something it does not have -
+stops and asks instead. Its reply is not taken as work: nothing of it lands
+(what it changed is kept as a patch), its lane is not blamed, and the task
+waits with everything that depends on it while the rest of the run goes on.
+`fa jobs --news` says `question(s) waiting on you`; `.free-agents/bin/fa status`
+shows each question (`ASKED`), with the options the worker saw and its pick.
+
+- When the answer follows from the code, the docs or what we agreed, answer it
+  yourself: `.free-agents/bin/fa answer <task> "<answer>"`. When it is mine to
+  decide, ask me - in one line, with the worker's options and its pick.
+- When the answer holds beyond that one task, add `--all`: it goes into the
+  decision log as well, and every worker gets it from then on. Word it so it
+  stands on its own.
+- A run still going takes the answer up and runs the task again; one that has
+  ended needs `.free-agents/bin/fa resume`.
+- A question is a fact about the spec. If a task asked, the next spec of its
+  kind says what it asked.
+
+`ask: no` in .orch/config.yaml turns this off: workers make the call
+themselves - for runs nobody will look at until they are over.
+
 ## When something needs root
 
 Workers cannot use `sudo`: fa starts them so that it refuses, even where no
@@ -206,7 +247,8 @@ it cheaper and better than `fa plan`'s cold re-read of the project:
 
 - `prompt` must say everything no file in the project says — the worker sees
   **nothing else**: not this conversation, not the goal, not another task's
-  output.
+  output. The one exception is the decision log, which every worker is given:
+  what holds for every task goes there, once, not into each prompt.
 - `read` names the files it reads first, from its copy of the project, instead
   of quoting them into `prompt` (see "Working in an existing codebase"). Each
   must exist, or be in `files` of a task this one depends on.
@@ -248,7 +290,8 @@ carry on with me.
 One task per credential at a time · routes around busy and rate-limited wallets ·
 retries on other models and other agents · cools down a wallet that is out of
 quota · never blames a model for your network dropping · verifies that a task's
-declared files exist before calling it done.
+declared files exist before calling it done · gives every worker the decision
+log · lets a worker ask instead of guessing, and holds what depends on it.
 
 An agent reporting success is **not** evidence the work happened. Check the files.
 

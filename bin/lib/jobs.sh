@@ -214,8 +214,13 @@ jobs_news() {
           "$(job_elapsed "$d")" "$(cat "$d/cmd" 2>/dev/null)"
         if grep -q '^fa dispatch' "$d/cmd" 2>/dev/null; then
           printf '       review it: fa review (each task: how it ended, its commit, its files), then the diff and the tests\n'
+          # A worker that asked instead of guessing waits for you.
+          grep -m1 -oE '[0-9]+ question\(s\) waiting on you' "$d/log" 2>/dev/null \
+            | sed 's/$/: fa status shows them, fa answer <task> "<answer>" answers one, then fa resume/; s/^/       /' || true
         else
           printf '       review it: fa jobs %s (its log ends with the commit and its files), then the diff and the tests\n' "$(basename "$d")"
+          grep -q 'the worker asked a question instead of doing the task' "$d/log" 2>/dev/null \
+            && printf '       it asked a question instead of doing it: fa jobs %s shows it - run it again with the answer in the prompt\n' "$(basename "$d")"
         fi ;;
       running|starting)
         running+="${running:+, }$(basename "$d") ($(job_elapsed "$d"))" ;;

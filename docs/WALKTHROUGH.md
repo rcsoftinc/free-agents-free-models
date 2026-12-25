@@ -5,7 +5,7 @@ project from `mkdir` to production, from your chair: what you type, what you
 decide, what the machines do, and what you check them with.*
 
 > **What is real and what is story.** Every command, and every line the tool
-> prints, is what free-agents-free-models (`fa`) does today, October 2026. The
+> prints, is what free-agents-free-models (`fa`) does today, December 2026. The
 > project, the conversations and the mistakes are invented, but each mistake is a
 > kind that free models really make. Where the story needs something fa does not
 > do yet, it says so. Appendix D lists the seams.
@@ -20,8 +20,9 @@ decide, what the machines do, and what you check them with.*
   turns your decisions into instructions, does the small jobs itself, sends the
   big ones to workers and reviews what comes back.
 - **The workers**, free models on your seven lanes. Fast, free, a little
-  careless. Each one sees a single written task, never your conversation, and
-  cannot ask questions.
+  careless. Each one sees a single written task and a copy of the project,
+  never your conversation. When a task would make one guess, it stops and asks
+  the coordinator instead.
 - **The referees**, the things that decide whether work is done, so nobody has
   to take a worker's word for it: tests, the type checker, the linter, CI, a
   security scanner, and your own eyes.
@@ -74,7 +75,8 @@ Ready.
 ```
 
 It also created `.orch/`, where this project keeps its plan (`tasks.json`), its
-settings (`config.yaml`) and its run history. The settings already mark the
+settings (`config.yaml`), its decision log (`decisions.md`, once there is one)
+and its run history. The settings already mark the
 usual test folders and CI files **read-only** for workers - you will see why on
 Monday morning. One line you fill in yourself once the project has tests:
 `verify: npx vitest run`, the project's own check, which fa runs after every
@@ -117,8 +119,9 @@ Constraints
 - No new dependency without asking me.
 ```
 
-Why bother? Every task a worker receives will quote it, and a cold worker
-cannot ask you what you meant. The last line will matter by lunchtime.
+Why bother? Its rules become the decision log that every worker receives, and
+a cold worker that would have to guess what you meant stops and asks instead:
+an interruption you would rather not have. The last line will matter by lunchtime.
 
 ## Chapter 3: 9:15. Choosing who sits in the coordinator's chair
 
@@ -185,6 +188,16 @@ coordinator does it itself, in front of you:
   WSL, so it runs `npx playwright install --with-deps chromium` once.
 - `src/contract.ts`: the types and the `Store` interface, so every piece agrees
   on names.
+- `.orch/decisions.md`, the decision log: what holds for every task, one line
+  each. fa puts it, whole, into every worker's prompt, so no task has to repeat
+  it:
+
+  ```markdown
+  - Node 22 and TypeScript, strict. One SQLite file.
+  - No new dependency without asking.
+  - Types and names come from src/contract.ts; nothing redefines them.
+  - A duplicate slug is 409. The expiry date is optional.
+  ```
 - The acceptance tests: `tests/store.test.ts`, `tests/api.test.ts`,
   `tests/cli.test.ts` and `tests/ui.spec.ts`.
 - `.github/workflows/ci.yml`:
@@ -220,8 +233,8 @@ test names, not code.
 
 The coordinator adds it (24 tests). Then it starts a branch, `git switch -c v1`,
 because nothing reaches `main` without your review, and workers' commits least
-of all. It commits ("contract and failing acceptance tests") and pushes the
-branch. CI goes red, as it should. Red is the starting line.
+of all. It commits ("contract, failing acceptance tests and the decision log")
+and pushes the branch. CI goes red, as it should. Red is the starting line.
 
 ## Chapter 6: 10:05. The first dispatch
 
@@ -233,15 +246,19 @@ The coordinator writes the plan, `.orch/tasks.json`. Each task carries its own f
 ```json
 {"tasks":[
   {"id":"store", "deps":[], "files":["src/store.ts"], "category":"coding",
+   "read":["src/contract.ts","tests/store.test.ts"],
    "verify":"npx vitest run tests/store.test.ts",
-   "prompt":"Implement the Store interface below in src/store.ts on SQLite ... (the interface, quoted) ... Touch no other file."},
+   "prompt":"Implement the Store interface from src/contract.ts in src/store.ts, on SQLite ... Touch no other file."},
   {"id":"api", "deps":[], "files":["src/api.ts"], "category":"coding",
+   "read":["src/contract.ts","tests/api.test.ts"],
    "verify":"npx vitest run tests/api.test.ts",
-   "prompt":"Implement the HTTP API in src/api.ts ... duplicate slug -> 409 ... the tests use an in-memory Store, quoted below ..."},
-  {"id":"cli", "deps":[], "files":["src/cli.ts"], "category":"coding",
+   "prompt":"Implement the HTTP API in src/api.ts ... the tests use an in-memory Store ..."},
+  {"id":"cli", "deps":[], "files":["src/cli.ts","package.json"], "category":"coding",
+   "read":["src/contract.ts","tests/cli.test.ts"],
    "verify":"npx vitest run tests/cli.test.ts",
-   "prompt":"Implement the CLI in src/cli.ts: add, list (with --json), stats ..."},
+   "prompt":"Implement the CLI in src/cli.ts: add, list (with --json), stats ... and its bin entry in package.json."},
   {"id":"ui", "deps":["store","api"], "files":["public/index.html","public/app.js"], "category":"coding",
+   "read":["src/contract.ts","tests/ui.spec.ts"],
    "verify":"npx playwright test tests/ui.spec.ts",
    "prompt":"One static page listing links and click counts from GET /api/links ..."},
   {"id":"import", "deps":["store"], "files":["scripts/import-links.ts"], "category":"coding",
@@ -249,6 +266,11 @@ The coordinator writes the plan, `.orch/tasks.json`. Each task carries its own f
    "prompt":"Import the operations spreadsheet ..."}
 ]}
 ```
+
+No prompt quotes the contract or the tests: `read` names them, and each worker
+opens them itself, in its own copy of the project. What holds for all five - the
+409, Node 22, no new packages - is in the decision log, so no prompt says it
+either.
 
 The last task, `import`, is **blocked** on purpose. It needs the spreadsheet
 export Operations promised for Wednesday, and nobody can write a good
@@ -266,13 +288,13 @@ Then the coordinator runs:
 [fa]   follow it:  fa jobs j1        log: /home/you/linkbox/.orch/jobs/j1/log
 [fa]   watching it in herdr tab w1:t2 - it says in the sidebar when it ends
 [fa]   tasks:      fa status
-[fa]   hands off these files until it ends: public/app.js public/index.html scripts/import-links.ts src/api.ts src/cli.ts src/store.ts
+[fa]   hands off these files until it ends: package.json public/app.js public/index.html scripts/import-links.ts src/api.ts src/cli.ts src/store.ts
 ```
 
 Its reply to you is one line, as its instructions require:
 
 > *"Job j1 started: store, api and cli in parallel, ui after them; import waits
-> on you. Those six files are off-limits to both of us until it ends. What's
+> on you. Those seven files are off-limits to both of us until it ends. What's
 > next?"*
 
 A tab opens beside yours, and your cursor stays where it was. Each task opens one
@@ -283,7 +305,9 @@ plan's tab streams the job:
 [fa] SPLIT EVALUATION: tasks=5  disjoint_pair=true  lanes=7  trivial=0  -> ORCHESTRATE
 [fa] background job j1: running the plan through orch (in the foreground this would be ORCHESTRATE)
 [orch] auto-enabled isolation for parallel disjoint tasks
-[orch] project=/home/you/linkbox  parallel=7  mode=strict  isolate=1
+[orch] building on a new branch, fa/20261123-140512, from v1 at 4c1e9a2 - in .orch/worktrees/run, not in your working directory
+[orch] project=/home/you/linkbox  parallel=7  mode=strict  isolate=1  branch=fa/20261123-140512
+[orch] decision log: .orch/decisions.md (~53 tokens), in every task's prompt
 [orch] isolated store in pool slot 1 (/home/you/linkbox/.orch/worktrees/pool-1)
 [orch] dispatch store (pid 48211)
 [orch] isolated api in pool slot 2 (/home/you/linkbox/.orch/worktrees/pool-2)
@@ -293,7 +317,9 @@ plan's tab streams the job:
 ```
 
 Each worker gets its own copy of the repository (a git worktree), so three of
-them can write at once without touching each other's files. In herdr's sidebar,
+them can write at once without touching each other's files. The run itself
+builds on a branch of its own, `fa/20261123-140512`, from your last commit on
+`v1`: neither your folder nor `v1` moves until the run is over and lands. In herdr's sidebar,
 each task's tab shows the agent working on it, such as **opencode · working**.
 
 ## Chapter 7: 10:10. While it runs, you keep talking
@@ -385,7 +411,29 @@ its task never declared. In its own copy of the repository that change was
 simply dropped at merge (only declared files come back), but not silently: fa
 kept it as a patch and noted it.
 
-At 11:02 a herdr notification slides in, **fa j1 done**, with its "done" sound,
+**A question instead of a guess.** The ui task started once store and api were
+in. Its worker read the brief's *one web page listing every link*, then the
+contract, and found that `Store.list()` returns expired links too. Show them, or
+hide them? Both are easy, and they make different pages, so it did not pick one.
+It stopped and asked. `.orch/results/ui.err`:
+
+```
+[run] the worker asked a question instead of doing the task (kilo:kilo/cohere/north-mini-code:free):
+[run]   Should the page list expired links? Store.list() returns them, and the brief says "every link".
+[run]   Options: list them, marked "expired"; or hide them. I would list them, marked.
+[run] a reply that asks is not taken as work: no check ran on it
+```
+
+and the job's log:
+
+```
+[orch] ASKED ui - it waits for an answer: Should the page list expired links? Store.list() returns them, and the brief says "every link".
+```
+
+Nothing it had written counted as work, and its lane was not blamed for asking.
+With `import` blocked, nothing else was left to run.
+
+At 10:52 a herdr notification slides in, **fa j1 done**, with its "done" sound,
 and the sidebar badge turns to **done**.
 
 ## Chapter 9: 11:05. Review: trust, but run it
@@ -399,34 +447,59 @@ every reply:
 
 ```
 $ fa jobs --news
-ended: j1 done after 57m12s - fa dispatch
-       review it: fa jobs j1 (its log), fa status (its tasks), the diff and the tests
+ended: j1 done after 47m03s - fa dispatch
+       review it: fa review (each task: how it ended, its commit, its files), then the diff and the tests
+       1 question(s) waiting on you: fa status shows them, fa answer <task> "<answer>" answers one, then fa resume
 ```
 
-Then it reviews, and you watch:
+The question first, since a task is waiting on it. It is not one for you: the
+brief says *every link*, and the expired-link test you added at 9:40 treats an
+expired link as one that still exists but no longer redirects. So the
+coordinator answers it itself. It adds `--all`, because the answer holds beyond
+this one page - Wednesday's import will meet the same question - and starts the
+rest again in the background:
 
-1. `fa status`: four tasks done, all **(verified)**; import waiting; and two
-   notes about the api worker:
+```sh
+fa answer ui "List every link, expired ones included, marked expired. Only the redirect treats an expired link as gone." --all
+fa dispatch --detach
+```
+
+The answer goes into the decision log, and into ui's next prompt with the
+question it settles. fa replays the journal: store, api and cli are done and
+import is blocked, so job j2 runs only ui. The coordinator tells you in one
+line what it answered and why, then reviews the rest while j2 runs, and you
+watch:
+
+1. `fa review`: store, api and cli done, each with **its own check passed**,
+   the model that wrote it, its commit and its files; ui waiting on what it
+   asked about; import waiting on Operations. It also says where the work went:
+   `landed on v1 (fast-forward)`. And `fa status` has two notes about the api
+   worker:
 
    ```
      note    api: read-only files it changed were put back: tests/api.test.ts
      note    api: changed files it did not declare (dropped, not merged; patch: .orch/results/api.undeclared.patch): src/contract.ts
    ```
 2. The full suite already ran: Linkbox's config says `verify: npx vitest run`,
-   so fa ran it once the run's tasks had landed, and `fa status` says
-   `` check   passed  `npx vitest run` ``. All green - the edited test never
-   landed anywhere. (Had it failed, fa would have sent one worker to fix it,
-   with the suite's output, before telling you.)
+   so fa ran it on the run's branch - on exactly what would land - before it
+   landed, and `fa status` says `` check   passed  `npx vitest run` ``. All
+   green - the edited test never landed anywhere. (Had it failed, fa would have
+   sent one worker to fix it, with the suite's output; and had that failed too,
+   nothing would have landed: the work would wait on its branch, with the
+   reason and the `git merge` that takes it.)
 3. It reads the patch: an optional `error` field nobody asked for. It leaves it
    out, and says so.
 4. The attempt to edit the test is already on record: fa wrote a
    `protected_edit` finding naming the model, without anyone asking.
-5. `npx tsc --noEmit`, `npx eslint .`, `npx playwright test`: clean.
-6. `git log --oneline` shows the workers' commits: `fa: store`, `fa: cli`,
-   `fa: api`, `fa: ui`. Each one names the agent and model that wrote it in an
-   `Assisted-by` trailer: `git log --format='%s  %(trailers:key=Assisted-by,valueonly)'`.
+5. `npx tsc --noEmit`, `npx eslint .`: clean. The page's Playwright test waits
+   for ui.
+6. `git log --oneline` shows the workers' commits on `v1`: `fa: store`,
+   `fa: cli`, `fa: api` (`fa: ui` follows from j2). Each one names the agent and
+   model that wrote it in an `Assisted-by` trailer:
+   `git log --format='%s  %(trailers:key=Assisted-by,valueonly)'`.
 
-Its report to you is four lines long, and ends with a question: *"Wednesday's
+Its report to you is five lines long - what landed, what it answered for the ui
+worker - and ends with a question: *"Wednesday's
 import will need a test of its own. Should a worker be allowed to write it?"*
 
 > **Decision 7: who may write tests.** "The tests are the contract, so I'd
@@ -436,7 +509,7 @@ import will need a test of its own. Should a worker be allowed to write it?"*
 
 ## Chapter 10: 11:30. The page that passes and still looks wrong
 
-Playwright passed: the table exists, the rows render, the counts show. But
+j2 ended at 11:24: the ui task landed, expired links listed and marked. Playwright passed: the table exists, the rows render, the counts show. But
 tests check structure, not looks. You open the report anyway:
 
 ```sh
@@ -474,7 +547,9 @@ minutes, and only because a person asked.
 
 Part of every review is `git diff main --stat`. It shows that
 `package.json` changed. The cli worker added a package called
-`tablefy-cli-pro` to draw its table. The coordinator checks it:
+`tablefy-cli-pro` to draw its table. Its task declared `package.json`, for the
+CLI's `bin` entry, so the change was its to make and nothing dropped it: declared
+files are a boundary, not a review. The coordinator checks it:
 
 ```sh
 npm view tablefy-cli-pro
@@ -483,7 +558,9 @@ npm view tablefy-cli-pro
 The package is three weeks old, has one version, no source repository and
 eleven downloads. Free models sometimes invent package names, and people
 register those names to plant malware there. That's called "slopsquatting".
-Your brief said *no new dependency without asking me*.
+Your brief said *no new dependency without asking me*, and so did the decision
+log in the worker's prompt. It did not ask: a rule in a prompt is a request,
+and only a check enforces anything.
 
 > **Decision 10: dependencies.** "Remove it." The coordinator rewrites the eight
 > lines that used it. On GitHub you also turn on Dependabot alerts and add the
@@ -515,22 +592,23 @@ Operations sends `old-links.csv`. You drop it into `data/`.
 
 > The export is in data/old-links.csv. Unblock the import.
 
-The coordinator opens the file, because it can see its real columns and a
-worker can't, and writes `tests/import.test.ts` around them. It quotes the
-column names into the task's instructions, removes `"blocked"` and adds the
-verify command. Then it commits the CSV itself: each worker works in a copy of
-the repository made from the last commit, so a file that only sits in your
-folder is invisible to them. Then it dispatches the plan again:
+The coordinator opens the file and writes `tests/import.test.ts` around its
+real columns. It names the CSV and the new test in the task's `read`, removes
+`"blocked"` and adds the verify command. Then it commits the CSV and the test:
+each worker works in a copy of the repository made from the last commit, so a
+file that only sits in your folder is invisible to them - and a `read` path
+that is not committed is refused before any worker starts. Then it dispatches the plan again:
 
 ```sh
 .free-agents/bin/fa dispatch --detach
 ```
 
 fa replays the journal: four tasks are already done, so only `import` runs.
-Twenty minutes later, `fa jobs --news` reports `ended: j2 done`. The review
+Twenty minutes later, `fa jobs --news` reports `ended: j3 done`. The review
 turns up a nice surprise: 143 links imported, and 2 rejected, one a
 `javascript:` link and one a duplicate slug. Your Monday security question just
-earned its keep.
+earned its keep. The expired ones came in marked, as Monday's answer in the
+decision log said; nobody had to ask twice.
 
 ## Chapter 15: Thursday. Shipping
 
@@ -610,7 +688,9 @@ fa doctor                       # first thing
 git switch -c v1                # all work on a branch; main only through review
 fa dispatch --detach            # the plan in .orch/tasks.json, in the background
 fa jobs --news                  # at the start of every reply: what finished?
-fa status                       # tasks done, (verified), waiting
+fa status                       # tasks done, (verified), waiting, questions
+fa review                       # what a run did: per task its end, check, commit, files; landed?
+fa answer ui "..." --all        # answer a worker's question; --all: into the decision log
 fa jobs j1                      # one job: state and the end of its log
 fa findings --note "..."        # what only a person noticed
 
@@ -667,7 +747,9 @@ gh pr checks --watch            # CI: all of the above, on every push
   notification, `fa status` with `(verified)` and `WAITING`, `fa jobs --news`,
   the fix-round and rate-limit lines, worktree isolation, declared-files-only
   merges, blocked tasks, the journal replay that runs only the unblocked task,
-  and `fa findings --note` / `--issue --post`.
+  `fa findings --note` / `--issue --post`, the decision log in every prompt,
+  `read` lists, the ui worker's question and `fa answer`, a run building on its
+  own branch and landing on `v1`, and `fa review`.
 - **Story:** Linkbox itself, every conversation, the timings, the specific
   models in `fa status`, and every mistake. The mistakes are typical (a test
   edited to pass, an invented dependency, a missing security check), but these
@@ -675,7 +757,10 @@ gh pr checks --watch            # CI: all of the above, on every push
 - **Built after the first draft of this story:** read-only files and the
   report of undeclared changes (Chapters 8 and 9) - the first draft's version
   of that scene had the edited test slip through to the review; the project
-  check (Chapter 9), which the first draft had you run by hand; and push mode,
-  which Linkbox does not use: its runs land in the working tree, as in the
-  default `mode: strict`. With `mode: push` each run would arrive as a pull
+  check (Chapter 9), which the first draft had you run by hand; the decision
+  log, `read` lists, questions, runs on their own branch and `fa review`
+  (Chapters 5 to 9), where the first draft's workers could not ask, had the
+  contract quoted into every prompt and wrote in your folder; and push mode,
+  which Linkbox does not use: its runs land on `v1`, the branch checked out, as
+  in the default `mode: strict`. With `mode: push` each run would arrive as a pull
   request instead, with CI's failures sent back to a worker before you look.

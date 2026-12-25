@@ -30,6 +30,8 @@ the code does rather than what the agents reported:
 | **[One run, end to end](https://claude.ai/code/artifact/727f0341-8a96-4e91-99fd-47ec5cdb7076)** | Visual: a real recorded build, with the wide and starved runs compared |
 | `docs/dev/ALIGNMENT.md` | The design and every finding — **the source of truth** |
 | `docs/SETUP.md` | Where each agent keeps its credentials (the non-reproducible part) |
+| `docs/WALKTHROUGH.md` | A week with fa, as a story: what the user types, decides and checks |
+| `docs/dev/PARADIGMS.md` | Graph, Loop and Harness: what fa covers, and why workers do not talk to each other |
 | `README.md` | User-facing: install, use, invariants |
 
 ## The core idea
@@ -323,11 +325,10 @@ value:
    section. Named from outside too: the checklist in
    `references/harness-loop-graph-2026-11-11.md` puts a fast path for small
    tasks first among its cost levers.
-3. **Project modes (strict/push/local) do not yet change dispatch behavior.**
-   `mode` and `automerge` are read from `.orch/config.yaml` but every task
-   goes through the same isolated-worktree-and-commit merge-back regardless.
-   Documented as an honesty note in both READMEs; closing the gap is
-   unstarted.
+3. ~~Project modes (strict/push/local) do not yet change dispatch behavior.~~
+   - closed: push mode (2026-10-06) takes a run to a branch, a pull request
+   and CI; strict and local build on the run's own branch and land
+   (2026-12-24).
 4. **Token accounting** was assessed and deliberately not built: worth it only
    for the two lanes that publish a budget (`nous` tph, `copilot` credits).
    A general ledger for the five lanes with no budget changes no decision.
@@ -350,8 +351,9 @@ value:
 7. **Use director mode on a real project** (2026-10-04 entries below - all
    five steps are built). What the suite cannot tell: whether a coordinator
    on a free model judges "slower than a reply" sensibly, writes specs good
-   enough for a cold worker, keeps its hands off a running job's files, and
-   actually runs `fa jobs --news` every turn. Record what it gets wrong with
+   enough for a cold worker, keeps its hands off a running job's files,
+   answers a worker's question itself when the answer is already decided and
+   brings the rest to the user, and actually runs `fa jobs --news` every turn. Record what it gets wrong with
    `fa findings --note` - that is the evidence the next change needs.
 8. ~~Protected files, and a report of undeclared changes~~ - built
    2026-10-04 (entry below).
@@ -2373,3 +2375,44 @@ one pattern per line, any of which matches.
 A flake seen only with five mutated suites in parallel: the planner check
 sometimes found only another step's prompt. Not reproduced serially or with
 five clean suites; each step that reads prompts now has its own folder.
+
+## Docs: everything a user reads, brought up to #16-#20 (2026-12-25)
+
+The features of the last two days had been documented where they were built,
+not where a user meets them. One pass over every document a user or a
+coordinator reads:
+
+- **AGENTS.md**: a worker is told about the decision log and how to ask; Phase 1
+  no longer says the worker never sees the repo (it works in a copy of the last
+  commit: name its files in `read`, put what holds for every task in the
+  log); Phase 2 has `fa review` and `fa answer`, and a detached run works in its
+  own copy; Phase 3 starts from `fa review`; project modes say strict lands, with
+  `setup:`, `decisions:` and `ask:`; "Parallel isolation" became "Isolation".
+- **WALKTHROUGH.md**: the cast's workers ask instead of guessing; Chapter 5
+  writes a decision log; the task graph uses `read`; the dispatch shows the run's
+  branch and the log's size; Chapter 8 has the ui worker ask about expired links
+  and Chapter 9 answer it (`fa answer --all`, then a second job for ui) and start
+  from `fa review` and the landing; the cli task declares `package.json`, which
+  Chapter 12's dependency needed all along (an undeclared one would have been
+  dropped); appendices A and D list what is new.
+- **Both READMEs**: "Hold context" no longer contradicts "Point, don't paste";
+  workers no longer "can't ask questions"; the project check runs before a run
+  lands; four rows in the features table (`read`, the decision log, questions,
+  `fa review`) and one for landing; `decisions.md` in the state table; two
+  pitfalls (commit what a worker must see, stay on the run's branch). The
+  Spanish pitfall list had lost a bullet. `learnings.md` was listed as
+  gitignored; it is not.
+- **Both skill cards**: the commands, a run's own branch, questions, and the
+  exit codes (`run.sh` 1, 6 and 7; `orch.sh` 0 with tasks waiting). The
+  free-agents card's install pointed at `workflow-kit/install.sh`, which no
+  longer exists.
+- **PARADIGMS.md**: every run is in a worktree, not only parallel tasks, and a
+  new paradigm, shared context through one brain, with why the swarm was not
+  built and how the log and questions avoid being a worker-to-worker channel.
+- **coordinator.md**: a worker's question costs a round trip, not "it cannot
+  ask"; after an answer, a finished run continues with `fa dispatch --detach`.
+- **orch.sh** comments only: its exit codes (a task waiting is not a failure, a
+  run that did not land is), and `decisions.md` among what is committed.
+
+ALIGNMENT.md was left as it is: it is the design history up to 2026-08-30, and
+this file is where the current state lives.

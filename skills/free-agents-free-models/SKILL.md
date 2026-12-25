@@ -39,8 +39,10 @@ bin/buckets.sh lanes            # how many independent lanes are healthy (offlin
 bin/run.sh -w DIR "do a thing"  # one task, with fallback across every lane
 bin/plan.sh -w DIR "goal"       # a goal -> .orch/tasks.json
 bin/orch.sh run tasks.json      # run the graph; width = healthy lanes
-bin/orch.sh status              # progress, from the journal
+bin/orch.sh status              # progress, from the journal; questions waiting
 bin/orch.sh resume              # safe after ANY interruption
+bin/fa review                   # what the last run did: per task its end, check, commit, files
+bin/fa answer <task> "<answer>" # answer a worker's question (--all: into the decision log)
 ```
 
 ## When to fan out
@@ -67,6 +69,15 @@ one task, not several.
   `kilo --dir`, and hermes via `HOME` (it honours neither `cwd` nor `--in`).
 - **Verification.** A task's declared `files` must exist afterwards. An agent
   reporting success is not evidence the work happened.
+- **Its own copy.** In a git project every run builds on its own branch, in
+  its own worktree, from the last commit, and lands on the branch it started
+  from - a fast-forward, or a merge git says is clean. Otherwise it waits on its
+  branch, and `fa status` says why.
+- **Shared context, through the coordinator.** The decision log
+  (`.orch/decisions.md`) goes into every worker's prompt. A worker that would
+  have to guess asks instead (`---QUESTION---`): its reply is not work, its lane
+  is not blamed, and the task waits, with what depends on it, for `fa answer`.
+  Workers never talk to each other.
 
 ## Task graph
 
@@ -85,8 +96,9 @@ task this one depends on, or the run does not start.
 and the files are checked afterwards. `verify` is the task's own definition of
 done - run in its workdir after the worker finishes; only exit 0 counts, and a
 failure goes back to the same worker with the output (`run.sh --verify CMD`).
-The whole project's check is `verify:` in `.orch/config.yaml`, run once a run's
-tasks have landed; a failure goes to one worker. `mode: push` there takes a
+The whole project's check is `verify:` in `.orch/config.yaml`, run on the run's
+branch - on what will land - once its tasks are done; a failure goes to one
+worker, and a check that still fails does not land. `mode: push` there takes a
 run's work to its own branch and a pull request, and CI's failures back to a
 worker - workers themselves never push.
 
@@ -104,17 +116,25 @@ status field for a crash to leave lying.
 ## Install into a project
 
 ```sh
-bash workflow-kit/install.sh /path/to/project
+cd /path/to/project
+gh repo clone rcsoftinc/free-agents-free-models .free-agents
+.free-agents/setup.sh
 ```
 
-Installs `AGENTS.md` (the routing gate), `CLAUDE.md`, the coordinator skill, and
-`bin/`. Then start any agent from that directory.
+The tool lives in `.free-agents/` (gitignored); `setup.sh` installs what is
+missing, creates `.orch/` and, on a new machine, builds the registry
+(`fa bootstrap`, which also links these skill cards; `fa install-skills` does
+only that). Then start any agent from
+that directory and paste `.free-agents/prompts/coordinator.md`.
 
 ## Exit codes
 
-`run.sh`: 0 ok · 2 exhausted · 3 setup · 4 network down · **5 no lane free (requeue —
-nothing was tried and nothing is broken)**.
-`orch.sh`: 0 all done · 1 something failed.
+`run.sh`: 0 ok · 1 the work did not pass its checks · 2 exhausted · 3 setup ·
+4 network down · **5 no lane free (requeue — nothing was tried and nothing is
+broken)** · 6 refused inside a worker · **7 the worker asked a question instead
+(not a failure)**.
+`orch.sh`: 0 nothing failed (blocked tasks and questions are not failures) ·
+1 a task or the project check failed, or the work did not land or push.
 
 ## Gotchas that cost real time
 

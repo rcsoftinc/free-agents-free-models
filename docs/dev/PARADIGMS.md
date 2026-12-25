@@ -85,15 +85,39 @@ just a journal that stopped; replaying yields the same completed set.
 
 ### 6. Worktree isolation
 
-Parallel coding tasks get clean git worktrees reset to current HEAD. Changes
-merge back on success, preventing collisions. Worktrees are pooled (one
-slot per lane, flock-guarded) and reused across tasks and runs rather than
-created and torn down per task.
+In a git project every run builds on its own branch, `fa/<time>`, in its own
+worktree, from the last commit; the user's working directory is never written
+while it runs. At the end it lands on the branch it started from - a
+fast-forward, or a merge commit git says is clean - or waits on its branch with
+the reason. Parallel coding tasks also get a pool slot each, reset to the run's
+branch; their declared files merge back on success, preventing collisions.
+Slots are pooled (one per lane, flock-guarded) and reused across tasks and runs
+rather than created and torn down per task. `fa run` gets a slot of its own too.
 
 ### 7. Self-reporting (findings)
 
 The tool records what it handled badly — not as error logs, but as
 findings that a human can review and act on.
+
+### 8. Shared context through one brain (2026-12)
+
+The wolf pack's real cost is shared context: every peer message is context
+for every other peer, and a confident mistake spreads. fa keeps one brain,
+the coordinator, and moves context through it in both directions:
+
+- **Out:** the decision log (`.orch/decisions.md`), written only by the
+  coordinator, is pasted into every worker's prompt - every task, fix round,
+  `fa run` and the planner. `read` lists point a worker at the files it should
+  open instead of having them quoted.
+- **Back:** a worker that would have to guess asks instead (`---QUESTION---`).
+  Its reply is not work, nothing is held against its lane, and the task waits
+  with its dependents while the rest of the run goes on. The coordinator
+  answers (`fa answer`), and with `--all` the answer goes into the log, so one
+  question answered once reaches every worker.
+
+Workers never message each other. This is deliberate, not a missing feature:
+one-shot CLIs cannot listen mid-run, broadcasting spends every worker's rate
+limit, and a peer channel has nobody deciding what is true.
 
 ---
 
@@ -172,8 +196,8 @@ an open letter to the US government on AI regulation.
 | Toolset | Same for all | Different per CLI |
 | Containers | Identical | Different per agent (`--dir`, `HOME`, redirection) |
 | Protocol emergence | Same model → easy shared protocol | Different models → no shared protocol |
-| Shared channel | Message boards (arbitrary r/w) | Handoffs directory (one-way, dependency chain only) |
-| Isolation between workers | None | Worktree isolation (`--isolate`) for parallel coding tasks |
+| Shared channel | Message boards (arbitrary r/w) | Handoffs (one-way, dependency chain only); the decision log (one writer: the coordinator); questions (to the coordinator only) |
+| Isolation between workers | None | Every git run in its own worktree; parallel coding tasks in pool slots of their own |
 
 In fa, even if two workers both have web access (hermes + cursor), they use
 completely different tools, produce completely different output formats, and
@@ -195,6 +219,13 @@ The risk level is low, but it is architecturally present. Any future feature
 that allows worker-to-worker messaging beyond the dependency chain should be
 considered a security boundary change.
 
+The decision log and the question channel (2026-12) were built so as not to be
+one. The log has a single writer, the coordinator; workers only read it, pasted
+into their prompt. A question goes to the coordinator alone, who decides what,
+if anything, reaches other workers - in an answer to that task, or in the log.
+No worker's words reach another worker unless the coordinator chose to pass
+them on.
+
 ---
 
 ## Summary
@@ -209,7 +240,9 @@ and an agent/harness-ranking axis with real per-category learning, handoffs
 carry structured decisions/rejected/open plus an optional conditional
 `result:`/`when` edge, and the graph has its first real branch. What
 started as five documented gaps (§8–12 above) is now four resolved and one
-(naming the Loop in user-facing docs) judged low-value on its own.
+(naming the Loop in user-facing docs) judged low-value on its own. As of
+2026-12-25 workers also share context, through the coordinator alone (§8 of the
+paradigms fa covers): the decision log out, questions back.
 
 The one paradigm axis still genuinely unbuilt is **`until`** — loop until a
 condition converges across a subgraph, not just within one task's own

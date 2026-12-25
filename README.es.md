@@ -46,16 +46,16 @@ Pega `.free-agents/prompts/coordinator.md` en el TUI al inicio de una sesión. E
 
 Háblale al agente. Pídele que construya algo, investigue algo, arregle algo. El agente elige el modo:
 - **Tarea pequeña** → la hace directamente en tu TUI
-- **Cualquier cosa más lenta que una respuesta** → escribe una especificación auto-contenida y la corre en segundo plano (`--detach`), y vuelve contigo de inmediato - puedes seguir preguntándole cosas mientras el trabajo corre
+- **Cualquier cosa más lenta que una respuesta** → escribe una especificación, nombrando los archivos que el trabajador debe leer, y la corre en segundo plano (`--detach`), y vuelve contigo de inmediato - puedes seguir preguntándole cosas mientras el trabajo corre
 - **Construcción de múltiples partes** → escribe el grafo de tareas y lo envía en segundo plano, en paralelo entre tus carriles donde las piezas son independientes
 
-Al inicio de cada respuesta revisa `fa jobs --news`, y cuando un trabajo terminó revisa el diff y las pruebas y te dice qué quedó hecho. Ese es el **modo director** del prompt del coordinador: tú decides, él sigue disponible. Pídele que trabaje en primer plano cuando prefieras esperar.
+Al inicio de cada respuesta revisa `fa jobs --news`, y cuando un trabajo terminó lee `fa review`, revisa el diff y las pruebas, responde lo que preguntó un trabajador (o te trae la pregunta cuando solo tú puedes responderla), y te dice qué aterrizó. Ese es el **modo director** del prompt del coordinador: tú decides, él sigue disponible. Pídele que trabaje en primer plano cuando prefieras esperar.
 
 ### Paso 4: Monitorea (opcional)
 
 Abre otra terminal y ejecuta `fa status` para ver qué está corriendo: el progreso de las tareas, más los trabajos en segundo plano; `fa jobs --follow <id>` transmite el log de un trabajo hasta que termina. Dentro de [herdr](https://herdr.dev), cada trabajo en segundo plano abre su propio panel junto al del coordinador, así que ni siquiera necesitas la otra terminal (ver Trabajo en segundo plano más abajo).
 
-Cuando termina, el coordinador imprime un reporte de salida: archivos cambiados, estado de verificación, trabajo restante.
+Cuando termina, el coordinador imprime un reporte de salida: qué aterrizó y dónde, estado de verificación, trabajo restante y cualquier pregunta que te espera. `fa review` lo vuelve a mostrar después, tarea por tarea.
 
 ## Guía Visual
 
@@ -103,9 +103,9 @@ Un carril es una billetera — un par `(proveedor, credencial)`. La billetera es
        │
        ▼
   ┌──────────────┐     ┌──────────────┐
-  │  PLANIFICAR  │────▶│  Auto-       │
-  │  meta→spec   │     │  contenido   │
-  └──────┬───────┘     │  tarea spec  │
+  │  PLANIFICAR  │────▶│  Tarea spec  │
+  │  meta→spec   │     │  + lista read│
+  └──────┬───────┘     │  + decisiones│
          │             └──────────────┘
          ▼
   ┌──────────────┐
@@ -164,6 +164,8 @@ Un carril es una billetera — un par `(proveedor, credencial)`. La billetera es
 │  reporte │
 └──────────┘
 ```
+
+Además de OK y FALLO hay un tercer final: el trabajador **pregunta**. Una respuesta que termina con una línea `---QUESTION---` no es trabajo - no corre ninguna verificación sobre ella y no se culpa a su carril - y la tarea espera una respuesta (ver [Trabajo en segundo plano](#trabajo-en-segundo-plano-el-coordinador-sigue-disponible)).
 
 ### 3. ¿Cómo piensa el coordinador?
 
@@ -228,11 +230,11 @@ Un carril es una billetera — un par `(proveedor, credencial)`. La billetera es
   FALLO        OK
     │             │
     ▼             ▼
-  ┌──────┐   ┌──────────┐
-  │REINT.│   │  FUNDIR  │
-  │o ALT.│   │  worktree│
-  └──────┘   │  reporte │
-             └──────────┘
+  ┌──────┐   ┌───────────┐
+  │REINT.│   │  FUNDIR,  │
+  │o ALT.│   │  revisar, │
+  └──────┘   │  aterrizar│
+             └───────────┘
 ```
 
 ### 4. Escenario: "Construir un dashboard React"
@@ -551,10 +553,11 @@ Cuando el coordinador decide que una tarea se divide en piezas independientes, s
 El agente con el que estás hablando. Decide qué construir, mantiene el trabajo pequeño para sí mismo, y envía las piezas sustanciales y auto-contenidas a los trabajadores.
 
 Su trabajo es:
-- **Mantener contexto** — tu sesión TUI ya tiene el proyecto cargado. No envíes una tarea que requiera leer código que puedes entregar al trabajador en la especificación.
+- **Mantener contexto** — tu sesión TUI tiene el proyecto y la conversación; un trabajador no tiene ninguno de los dos. Lo que toda tarea tiene que saber va una sola vez al registro de decisiones, `.orch/decisions.md`, que cada trabajador recibe entero; lo que necesita una sola tarea va en su prompt o en su lista `read`. Ten el registro en decisiones, una por línea: está en cada prompt, así que el inicio de una corrida dice su tamaño y avisa pasados ~1500 tokens (`FA_DECISIONS_WARN_TOKENS`).
 - **Señalar, no pegar** — un trabajador trabaja en una copia del proyecto y puede abrir cualquier archivo, pero no sabe nada de la conversación. Nombra lo que tiene que leer primero en la lista `read` de la tarea (el código que extiende, el estilo que debe seguir, la especificación que implementa) y deja el prompt para lo que ningún archivo dice: la decisión, la interfaz, los casos límite, lo que no debe tocar. En un proyecto con git la copia es el último commit más lo que la corrida ya integró, nunca lo que no tiene commit, así que haz commit de lo que un trabajador tiene que ver: una ruta de `read` que solo está en tu directorio de trabajo se rechaza, con ese motivo.
 - **Proteger la puerta** — solo dividir cuando 2+ tareas tienen conjuntos de archivos disjuntos Y 2+ carriles están disponibles. Con un carril, trabajar directamente es estrictamente mejor.
 - **Mantener las cosas pequeñas** — arreglos de una línea, renombres, ajustes de config, archivos de pegamento cuestan más a un carril que a ti. Si escribir la especificación toma tanto como hacer el trabajo, haz el trabajo.
+- **Responder lo que preguntan los trabajadores** — un trabajador que tendría que adivinar pregunta, y su tarea espera. Responde con lo que sabes (`fa answer <tarea> "<respuesta>"`, con `--all` cuando vale para todas las tareas), o llévale la pregunta al usuario cuando le toca a él decidir.
 - **Registrar juicio** — la herramienta ve salidas, no intención. Cuando una especificación fue ambigua, una división causó una colisión, o un trabajador perdió el punto, escríbelo con `fa findings`. Esas observaciones se pierden cuando la sesión cierra.
 
 ### Trabajo en segundo plano: el coordinador sigue disponible
@@ -591,17 +594,17 @@ El trabajo pequeño sigue siendo más rápido hacerlo directamente: un trabajado
 
 ### Trabajadores (agentes enviados)
 
-Agentes de arranque frío que reciben un prompt auto-contenido, lo ejecutan en una copia del proyecto, y reportan de vuelta. No hablan contigo, no ven otras tareas, y no pueden hacer preguntas.
+Agentes de arranque frío que reciben una tarea escrita, la ejecutan en una copia del proyecto, y reportan de vuelta. No hablan contigo ni entre ellos y no ven otras tareas; cuando una tarea los obligaría a adivinar, le preguntan al coordinador en vez de adivinar.
 
 Sus restricciones:
 - **Los trabajadores nunca envían trabajo.** Cada agente que fa lanza queda marcado como trabajador (`FA_DEPTH`), y `fa run`, `fa dispatch`, `fa plan`, `fa resume` y todo lo demás que lanza agentes se rechaza dentro de uno (salida 6). Los trabajadores también leen AGENTS.md; sin esto, un trabajador que decidiera pasar su tarea a otro iniciaría otra capa de trabajadores. Siempre dos niveles: coordinador y trabajadores.
-- **Sin estado compartido** — cada trabajador obtiene su propio worktree (cuando `--isolate` está activo) y no ve nada de los otros.
-- **Sin conversación** — el prompt debe estar completo. El trabajador nunca ve esta conversación.
+- **Sin estado compartido** — en un proyecto con git la corrida trabaja en un worktree propio, y las tareas que corren en paralelo reciben cada una su propio slot del pool (`--isolate`, que se activa solo para ellas); un trabajador no ve nada de los otros. Lo que comparten pasa por el coordinador: el registro de decisiones, los handoffs de las tareas de las que dependen, y las respuestas.
+- **Sin conversación** — el trabajador nunca ve esta conversación. Su prompt, el registro de decisiones y su lista `read` son todo lo que sabe de lo que decidiste.
 - **Lee lo que se le señala** — `"read": ["docs/spec.md", "src/util.js"]` en tasks.json lista los archivos que el trabajador de una tarea lee primero, desde su propia copia del proyecto; el prompt se lo dice y los nombra, sin pegar nada de ellos. Cada ruta tiene que estar dentro del proyecto y existir cuando la tarea empieza: ya en el proyecto, o en `files` de una tarea de la que depende (directamente o a través de otra; una carpeta cuenta cuando esa tarea escribe dentro de ella). Una que no es ninguna de las dos es un error de la especificación, así que `fa orch run` (también en seco) y `fa dispatch --detach` rechazan el plan antes de que arranque un solo agente, nombrando la tarea y la ruta, y `fa plan` rechaza un grafo del planificador que tenga una.
 - **Archivos declarados son obligatorios** — tareas superpuestas nunca corren juntas. Los archivos se verifican después de la ejecución; archivos byte-identicos cuentan como no verificados.
 - **Las pruebas siguen siendo las pruebas** — los archivos de solo lectura (`readonly:` en `.orch/config.yaml`, que un proyecto nuevo trae para sus carpetas de pruebas y de CI, más el `"readonly"` propio de una tarea) se copian antes de que corra un trabajador y se restauran después de cada una de sus llamadas, *antes* de cualquier verificación — así un trabajador ya no puede pasar su `verify` editando la prueba que falló. Se restauran desde esa copia, no desde git, así que tus propios cambios sin confirmar sobreviven. Una tarea sí puede escribir cualquier archivo que declare en `files`. `fa status` anota lo que se restauró (`fa findings` registra quién lo intentó) y lista lo que una tarea cambió **fuera** de sus archivos declarados: descartado - sin commit, así que nunca aterriza, y guardado como `.orch/results/<tarea>.undeclared.patch` - o, en un proyecto sin git, conservado en el sitio. `fa run` también aplica la lista del proyecto; `--writable ARCHIVO` exime un archivo.
 - **Una tarea puede definir su propio "terminado"** — `"verify": "./gradlew test --tests '*Parser*'"` en tasks.json (o `fa run --verify "..."`) corre en el directorio de trabajo de la tarea cuando el trabajador reporta éxito, y solo la salida 0 cuenta. Un fallo vuelve al mismo trabajador, en el mismo carril, con la tarea completa y la salida del comando, hasta `--validate-rounds` revisiones; la clasificación aprende del resultado verificado, no de lo que dice el trabajador. Si sigue fallando pasadas sus revisiones y el orquestador la reintenta (`TASK_RETRIES`, 2 por defecto), el reintento sabe qué verificación falló en el intento anterior y cómo, y si los cambios de ese intento siguen en el directorio (en el sitio) o ya no están (un worktree aislado se reinicia antes); un primer intento no recibe nada de esto. `fa status` marca las tareas verificadas y muestra el comando que falló para que lo corras tú. Limita el comando a su tarea: en una ejecución en paralelo cada worktree tiene solo sus propios cambios.
-- **El proyecto completo, verificado cuando aterriza una ejecución** — `verify:` en `.orch/config.yaml` (por ejemplo `npm test`, `dotnet test`, `./gradlew test`) es la verificación propia del proyecto. El `verify` de cada tarea prueba esa tarea; dos tareas pueden pasar cada una el suyo y aun así romperse entre ellas. Por eso, cuando las tareas de una ejecución han aterrizado, fa corre esto donde aterrizaron, y si falla envía un trabajador a arreglarlo — con la salida de la verificación, los archivos de solo lectura protegidos, y la verificación misma como el `verify` de ese trabajador. Solo corre cuando algo nuevo aterrizó desde la última vez. `fa status` muestra cómo terminó, y una verificación que nadie pudo arreglar hace fallar la ejecución. `FA_PROJECT_FIX=0` informa sin arreglar.
+- **El proyecto completo, verificado antes de que aterrice una ejecución** — `verify:` en `.orch/config.yaml` (por ejemplo `npm test`, `dotnet test`, `./gradlew test`) es la verificación propia del proyecto. El `verify` de cada tarea prueba esa tarea; dos tareas pueden pasar cada una el suyo y aun así romperse entre ellas. Por eso, cuando las tareas de una ejecución están hechas, fa corre esto en la rama de la ejecución - justo lo que aterrizaría - y si falla envía un trabajador a arreglarlo — con la salida de la verificación, los archivos de solo lectura protegidos, y la verificación misma como el `verify` de ese trabajador. Solo corre cuando algo nuevo se hizo desde la última vez. `fa status` muestra cómo terminó, y una verificación que nadie pudo arreglar hace fallar la ejecución y deja su trabajo esperando en su rama. `FA_PROJECT_FIX=0` informa sin arreglar.
 - **Un checkout nuevo recibe lo que git no lleva** — `setup:` en `.orch/config.yaml` (digamos `npm ci`, `pip install -e .`, `dotnet restore`) corre una vez en cada árbol de trabajo nuevo antes de que corra tarea alguna ahí: el árbol de trabajo de la corrida, un slot del pool, un slot de `fa run`, y otra vez en cada uno cuando cambia la línea. Un worktree solo tiene lo que git lleva: un `.env` o un `node_modules` ignorados tienen que venir de `setup:` (por ejemplo `npm ci && ln -sf ../../../.env .env`). Lo que instala se conserva entre tareas (un slot con setup se restablece a HEAD conservando sus archivos ignorados), así que el `verify` de una tarea o la verificación del proyecto no fallan por una instalación que falta. Un setup que falla se informa (`fa status`) y las tareas corren igual; `FA_SETUP_TIMEOUT` (1800 s) lo acota.
 - **La categoría importa** — las tareas declaran una categoría (`coding`, `reasoning`, `research`, `general`, `fast`). El planificador rastrea qué modelos tienen éxito por categoría y clasifica las elecciones futuras acordemente. Un modelo bueno para coding puede ser malo para investigación — la categoría mantiene esa señal separada.
 - **La complejidad es contexto opcional, no una puerta (todavía)** — una tarea puede declarar `"complexity": "trivial" | "standard" | "substantial"`. `fa dispatch` la muestra (una pista cuando todas las tareas de un lote son triviales) pero aún no ramifica según ella; un modo real de envío por lotes para agrupar tareas triviales en un solo carril está en el roadmap, no construido.
@@ -609,6 +612,8 @@ Sus restricciones:
 ### Trabajo que espera
 
 Algunas tareas no pueden hacerse aún: necesitan credenciales que no tienes, un servicio que no está provisionado, o una decisión que solo tú puedes hacer. Márcalas con un campo `blocked` — nunca se envían, nunca se cuentan como fallos, y cualquier cosa que dependa de ellas espera con ellas. Cuando las desbloqueas, `fa resume` las recoge. El coordinador debería preguntar antes de asumir que algo está bloqueado.
+
+Una tarea cuyo trabajador hizo una pregunta espera igual, sin que nadie la marque: no se vuelve a enviar, no es un fallo, y lo que depende de ella espera con ella, hasta `fa answer` (ver Trabajo en segundo plano, arriba).
 
 ### Handoffs
 
@@ -726,7 +731,8 @@ fa dispatch         # el mismo chequeo, contra un grafo de tareas que ya escribi
 |---------|--------------|
 | **Detección de carriles** | Descubre cada credencial que tus agentes poseen, atribuye cada modelo a su billetera |
 | **Envío paralelo** | Ejecuta tareas independientes en carriles separados simultáneamente |
-| **Ejecución aislada** | Ejecuta tareas en worktrees de git para prevenir colisiones (`--isolate`) — un pequeño pool de worktrees se reutiliza entre tareas y ejecuciones en vez de crear/destruir uno por tarea |
+| **Su propia rama, y luego aterriza** | En un proyecto con git cada ejecución construye en su propia rama, en su propio worktree, desde el último commit, y aterriza en la rama de la que salió solo cuando git puede hacerlo limpio; mientras corre, nunca escribe en tu directorio de trabajo |
+| **Ejecución aislada** | Las tareas en paralelo corren cada una en su slot del pool, worktrees de git que se reutilizan entre tareas y ejecuciones en vez de crear/destruir uno por tarea (`--isolate`, que se activa solo para las tareas en paralelo) |
 | **Cadena de alternativas** | Intenta el siguiente carril sano cuando uno falla — sin intervención manual |
 | **Clasificación de agente/contenedor** | Aprende qué CLI realmente obtiene resultados por categoría, y cae al siguiente mejor contenedor sobre la misma billetera y modelo antes de intentar cualquier otra cosa (`fa profile`) |
 | **Disyuntor de bucket** | Congela una billetera después de fallos consecutivos, omite todos sus modelos instantáneamente |
@@ -740,8 +746,12 @@ fa dispatch         # el mismo chequeo, contra un grafo de tareas que ya escribi
 | **Resumen a prueba de caídas** | Registro de solo añadir; resume cualquier ejecución después de una interrupción, sin reenviar una tarea cuyo proceso hijo de una ejecución matada sigue vivo |
 | **Carriles medidos** | Auto-incluye copilot/cursor/agy cuando se detectan con créditos, intentados últimos |
 | **Puerta de verificación** | Verificación de sintaxis post-construcción opcional con bucle de auto-arreglo (`--validate`) |
-| **Verificación del proyecto y modo push** | La verificación propia del proyecto (`verify:`) tras cada ejecución, con un trabajador para un fallo; `mode: push` lleva el trabajo a una rama, un pull request y CI, y los fallos de CI de vuelta a un trabajador |
+| **Verificación del proyecto y modo push** | La verificación propia del proyecto (`verify:`) en la rama de cada ejecución antes de que aterrice, con un trabajador para un fallo; `mode: push` lleva el trabajo a una rama, un pull request y CI, y los fallos de CI de vuelta a un trabajador |
 | **Handoffs** | Bloque estructurado (decisions, rejected, open) pasado a dependientes; sin llamada de modelo extra. Una dependencia que no deja handoff hace que se inyecte una advertencia suave en el prompt de su dependiente, en vez de un vacío silencioso |
+| **Listas `read`** | Una tarea nombra los archivos que su trabajador abre primero, desde su propia copia del proyecto, en vez de pegarlos; una ruta que no va a estar rechaza el plan antes de que arranque un solo agente |
+| **Registro de decisiones** | `.orch/decisions.md`, escrito por el coordinador, va entero en el prompt de cada trabajador: lo que vale para todas las tareas se dice una vez |
+| **Preguntas** | Un trabajador que tendría que adivinar pregunta (`---QUESTION---`); la tarea espera, no se culpa al carril, el resto sigue; `fa answer` responde, `--all` al registro de decisiones |
+| **`fa review`** | Qué hizo una ejecución, por tarea: cómo terminó y con qué modelo, su verificación, su commit y sus archivos, lo descartado o restaurado, y si la ejecución aterrizó |
 | **Findings** | Registra lo que la herramienta notó que manejó mal; copiable a issues, o archivado directamente con `fa findings --issue --post` (pregunta una vez antes de archivar algo) |
 
 ## Capacidades
@@ -814,7 +824,7 @@ Cada adaptador identifica credenciales, lista modelos (TSV prefijado por agente)
 │   ├── plan.sh                meta -> grafo de tareas
 │   ├── orch.sh                grafo de tareas + resumen basado en journal
 │   └── lib/                   common.sh, deps.sh, adapters.sh, classify.sh, keys.sh, install.sh, quota.sh,
-│                              schedule.sh, jobs.sh, findings.sh, graph.sh, analyze.sh
+│                              schedule.sh, jobs.sh, findings.sh, graph.sh, analyze.sh, herdr.sh
 │       └── adapters/          un archivo por agente (opencode, kilo, hermes, copilot, cursor, agy, pi)
 ├── data/model-seed.json       opinión OPCIONAL de arranque en frío - edítala a mano o
 │                               genérala de un leaderboard; bórrala y nada se rompe (ver su
@@ -833,13 +843,14 @@ Cada adaptador identifica credenciales, lista modelos (TSV prefijado por agente)
 ~/.local/state/free-agents/buckets.json   billeteras + salud   GLOBAL (aprendido)
 <proyecto>/.orch/tasks.json               grafo de tareas    POR PROYECTO (confirmado)
 <proyecto>/.orch/config.yaml              modo de proyecto   POR PROYECTO (confirmado)
+<proyecto>/.orch/decisions.md             registro de decisiones POR PROYECTO (confirmado)
 <proyecto>/.orch/journal.ndjson           registro de solo añadir POR PROYECTO
 <proyecto>/.orch/results/                 transcripciones de agente POR PROYECTO
 <proyecto>/.orch/handoffs/                handoffs de tareas POR PROYECTO
-<proyecto>/.orch/worktrees/               worktrees aislados POR PROYECTO (temp; también run/ del modo push)
+<proyecto>/.orch/worktrees/               worktrees          POR PROYECTO (temp: run/ de la ejecución, slots del pool, solo-N de fa run)
 <proyecto>/.orch/history/                 journals de planes anteriores POR PROYECTO (ignorado por git)
 <proyecto>/.orch/jobs/                    trabajos en segundo plano POR PROYECTO (ignorado por git)
-<proyecto>/.orch/learnings.md             patrones de ejecuciones POR PROYECTO (ignorado por git)
+<proyecto>/.orch/learnings.md             patrones de ejecuciones POR PROYECTO (fa analyze --learnings)
 ```
 
 Un plan nuevo empieza un journal nuevo: `fa orch run` (o `fa dispatch`) con un plan distinto al del journal lo mueve a `.orch/history/`, así una tarea de un plan nuevo nunca cuenta como hecha porque un plan anterior tenía una tarea con el mismo id. `fa resume`, y volver a correr el mismo plan, lo conservan — las tareas hechas siguen hechas.
@@ -877,9 +888,10 @@ CI ejecuta la misma suite en cada push a master y en cada pull request, en Ubunt
 
 ## Peligros
 
+- **Haz commit de lo que un trabajador tiene que ver.** Una ejecución trabaja en una copia hecha desde tu último commit, así que un archivo que solo está en tu directorio de trabajo - nuevo, o cambiado y sin commit - no existe para sus trabajadores. Una ruta de `read` sin commit rechaza el plan; cualquier otra cosa simplemente falta.
+- **Quédate en la rama de la que salió una ejecución.** Aterriza ahí al terminar; si cambiaste de rama, o tienes un cambio sin commit en un archivo que la ejecución cambió, no aterriza: el trabajo espera en su rama, y `fa status` dice por qué y da el `git merge`.
 - **Declara cada archivo que una tarea escribe.** Con la lista de solo lectura, un archivo nuevo que un trabajador crea en una ruta protegida (una prueba que no le pidieron) se elimina, y en un worktree cualquier cambio fuera de los archivos declarados se descarta al fusionar - se reporta en `fa status` y se guarda como parche, pero no se aplica. Un proyecto creado antes de los archivos de solo lectura no tiene línea `readonly:` en `.orch/config.yaml`: agrégala (mira la configuración de un proyecto nuevo para el valor por defecto).
-
-Estos CLIs **salen 0 en fallos duros** (hermes devuelve 0 en HTTP 404 y en un rechazo de facturación). Clasifica por salida, nunca por código de salida.
+- Estos CLIs **salen 0 en fallos duros** (hermes devuelve 0 en HTTP 404 y en un rechazo de facturación). Clasifica por salida, nunca por código de salida.
 - **La contención difiere por agente**: `opencode --dir`, `kilo --dir`, y hermes vía `HOME`.
 - Una ruta es `(agente, modelo, **proveedor**)`. `hermes -m X` se resuelve contra su proveedor *activo* solamente.
 - Un modelo aún puede escribir a una ruta absoluta sin importar cualquier bandera. **Verifica los archivos.**

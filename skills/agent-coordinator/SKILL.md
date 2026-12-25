@@ -53,6 +53,9 @@ Do ALL thinking in this one context. Output:
      files, so name the ones it must read (`read` in the task graph) instead of
      pasting them
    - Small enough that one item won't overflow one subagent context
+   - What holds for EVERY item (names, formats, choices made) goes once into the
+     decision log, `.orch/decisions.md`, which every worker is given - not into
+     each item
    - Independent items get no interdependency; dependent items appear in order (write it in the item).
 2. Plan doc at `docs/plan.md` only if the project has no plan file yet.
 
@@ -72,8 +75,10 @@ Write the task graph, then hand it over. You specify; you do not schedule.
 
 ```sh
 bin/orch.sh run tasks.json      # width = healthy lanes; one lane per credential
-bin/orch.sh status              # progress, derived from the journal
+bin/orch.sh status              # progress, derived from the journal; questions waiting
 bin/orch.sh resume              # after ANY interruption - safe, replays the journal
+bin/fa review                   # per task: how it ended, its check, its commit, its files
+bin/fa answer <task> "<answer>" # a worker asked instead of guessing (--all: for every task)
 ```
 
 To stay available to the user while it runs, start it with `bin/fa dispatch
@@ -91,6 +96,12 @@ What the runner guarantees, so you do not re-implement it:
 - **File boundaries.** Tasks with overlapping `files` never run concurrently.
 - **Verification.** A task's declared `files` must exist afterwards or it is marked
   failed, whatever the agent claimed.
+- **Its own copy.** In a git project the run builds on its own branch, in its
+  own worktree, from the last commit, and lands on yours only when git can do
+  it cleanly (a fast-forward, or a merge without conflict); otherwise it waits
+  on its branch with the reason.
+- **Questions.** A worker that would have to guess stops and asks. Its reply is
+  not work; the task and what depends on it wait for `fa answer`, the rest runs.
 
 `files` is therefore load-bearing, not documentation. If you cannot write a task's
 file boundary down, it is not an independent task.
@@ -98,6 +109,8 @@ file boundary down, it is not an independent task.
 ## Phase 3 — Review & integrate
 
 Per result:
+- Start from `bin/fa review`: how each task ended, its commit, whether the run landed.
+- Answer the questions waiting (`fa answer`), or take them to the user.
 - Run the declared verification. Trust test/lint output over prose.
 - Inspect by DIFF only (not re-read whole files).
 - Fix only integration seams, never re-architect the subagent's code.

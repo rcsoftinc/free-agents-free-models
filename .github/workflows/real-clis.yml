@@ -1,0 +1,81 @@
+# Runs the REAL agent CLIs - opencode, kilo and pi - through fa, against a
+# scripted model on 127.0.0.1 (test/e2e/real_clis.sh). The offline suite stubs
+# every CLI, so it cannot see a CLI that changed its flags, where it works, how
+# it hands over a prompt or how it prints an error; this can.
+#
+# No credential, no provider: the model is test/e2e/model_fixture.py, each CLI
+# gets a throwaway HOME whose only provider is the fixture, and its other
+# traffic is sent to a closed port. The network is used only to install the
+# CLIs from npm.
+#
+# Each CLI is installed at the version its adapter says fa was verified with
+# (FA_<agent>_VERIFIED_VERSION). Run it by hand with "latest" before raising
+# one: it says whether the new release still works with fa.
+name: real-clis
+
+on:
+  pull_request:
+    paths:
+      - "bin/**"
+      - "test/e2e/**"
+      - ".github/workflows/real-clis.yml"
+  push:
+    branches: [master]
+    paths:
+      - "bin/**"
+      - "test/e2e/**"
+      - ".github/workflows/real-clis.yml"
+  workflow_dispatch:
+    inputs:
+      versions:
+        description: "verified (each adapter's FA_<agent>_VERIFIED_VERSION) or latest"
+        type: choice
+        options: [verified, latest]
+        default: verified
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-clis-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  real-clis:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # pi needs Node 22.19 or newer.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Install the CLIs
+        env:
+          VERSIONS: ${{ inputs.versions || 'verified' }}
+        run: |
+          set -euo pipefail
+          pick() { # $1=agent -> the version to install
+            if [[ "$VERSIONS" == latest ]]; then echo latest; return; fi
+            grep -oE "FA_${1}_VERIFIED_VERSION=\"[^\"]+\"" "bin/lib/adapters/$1.sh" | cut -d'"' -f2
+          }
+          dir="$RUNNER_TEMP/clis"
+          npm install --no-save --no-fund --no-audit --prefix "$dir" \
+            "opencode-ai@$(pick opencode)" \
+            "@kilocode/cli@$(pick kilo)" \
+            "@earendil-works/pi-coding-agent@$(pick pi)"
+          echo "$dir/node_modules/.bin" >> "$GITHUB_PATH"
+
+      - name: Show the versions
+        run: |
+          node --version
+          opencode --version
+          kilo --version
+          pi --version
+
+      - name: Run them against the scripted model
+        run: FA_E2E_REQUIRE=1 bash test/e2e/real_clis.sh

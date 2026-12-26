@@ -854,13 +854,14 @@ A **project** is reproducible: commit `.orch/tasks.json`, and anyone with their 
 
 ```sh
 bash test/run_all.sh               # every suite, offline: stub agent CLIs, fixture registry
-bin/lib/classify.sh --self-test    # error taxonomy, 43 cases, offline, ~1s
+bash test/e2e/real_clis.sh         # the real opencode, kilo and pi, against a scripted model on loopback
+bin/lib/classify.sh --self-test    # error taxonomy, 61 cases, offline, ~1s
 bin/fa doctor                      # deps, harness CLIs+versions, presence, self-test, lanes
 bin/fa lanes                       # smoke check: >0 means credentials work
 DRY_RUN_LIMIT=0 bin/run.sh --dry-run   # the full candidate chain, spends nothing
 ```
 
-CI runs the same suite on every push to master and every pull request, on Ubuntu 24.04 and 26.04 (`.github/workflows/tests.yml`).
+CI runs the same suite on every push to master and every pull request, on Ubuntu 24.04 and 26.04 (`.github/workflows/tests.yml`). When `bin/` changes it also runs the real CLIs, each at the version its adapter was verified with (`.github/workflows/real-clis.yml`; `test/README.md` says what that suite checks).
 
 ## Docs
 

@@ -36,9 +36,17 @@
 # classify() is a thin wrapper so existing callers and the self-test are unchanged.
 classify() { classify_ex "$1" "${2:-}" | cut -f1; }
 
+# A CLI's terminal codes, gone: opencode and kilo colour their output even with
+# no terminal, and the number in a code read as a retry window. An error that
+# opens in red - opencode's for a model it does not know, "\e[91m\e[1mError:" -
+# rested the model 91 minutes in place of fa's own window, every time, so a
+# blip waited nine times too long and a vanished model never backed off
+# (test/e2e/real_clis.sh found it). A reset, \e[0m, read as 0 and was ignored.
+strip_ansi() { sed $'s/\e\\[[0-9;?]*[A-Za-z]//g'; }
+
 classify_ex() { # $1=rc $2=output -> state<TAB>matched
   local rc="${1:-0}" t
-  t="$(printf '%s' "${2:-}" | tr '[:upper:]' '[:lower:]')"
+  t="$(printf '%s' "${2:-}" | strip_ansi | tr '[:upper:]' '[:lower:]')"
 
   if printf '%s' "$t" | grep -qE 'could not resolve host|name or service not known|network is unreachable|no route to host|connection refused|temporary failure in name resolution|ssl connect error|tls handshake|connection reset by peer'; then
     printf 'local_network\tyes\n'; return
@@ -141,7 +149,7 @@ classify_ex() { # $1=rc $2=output -> state<TAB>matched
 # retrying earlier just burns an attempt, and later wastes the lane.
 retry_after_secs() { # $1=output -> seconds, or empty
   local t h m sec
-  t="$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')"
+  t="$(printf '%s' "${1:-}" | strip_ansi | tr '[:upper:]' '[:lower:]')"
   h="$(printf '%s' "$t" | grep -oE '(retry|retrying|try again)[^0-9]{0,12}([0-9]+) ?h' | grep -oE '[0-9]+' | head -1)"
   m="$(printf '%s' "$t" | grep -oE '([0-9]+) ?m(in|inutes?)?\b' | grep -oE '[0-9]+' | head -1)"
   sec="$(printf '%s' "$t" | grep -oE 'retry-after[^0-9]{0,4}([0-9]+)' | grep -oE '[0-9]+' | head -1)"
@@ -161,9 +169,7 @@ retry_after_secs() { # $1=output -> seconds, or empty
 # redacted here: the callers pass it through findings.sh's redact before it is
 # written anywhere, since a provider can echo a key back.
 error_excerpt() { # $1=output -> one line, or empty
-  local esc; esc="$(printf '\033')"
-  printf '%s\n' "${1:-}" \
-    | sed -E "s/${esc}\\[[0-9;?]*[A-Za-z]//g" | tr -d '\r' \
+  printf '%s\n' "${1:-}" | strip_ansi | tr -d '\r' \
     | awk '{ gsub(/[ \t]+/, " "); sub(/^ /, ""); sub(/ $/, "") }
            NF && first == "" { first = $0 }
            NF && hit == "" && tolower($0) ~ /error|fail|denied|refus|invalid|exceed|limit|unauthori|forbidden|not found|unavailable|require|credit|sign in|quota|policy|turn on|enable/ { hit = $0 }
@@ -352,6 +358,11 @@ classify_self_test() {
     && echo "  ok   parsed 45 minutes"       || { echo "  FAIL 45m"; fails=1; }
   [[ -z "$(retry_after_secs 'no window mentioned here')" ]] \
     && echo "  ok   no window -> no hint"    || { echo "  FAIL spurious hint"; fails=1; }
+  # What opencode prints for a model it does not know: its red is not 91 minutes.
+  [[ -z "$(retry_after_secs $'\e[91m\e[1mError: \e[0m{\n  "name": "UnknownError"')" ]] \
+    && echo "  ok   a colour code is not a window" || { echo "  FAIL colour code read as a window"; fails=1; }
+  [[ "$(retry_after_secs $'\e[91mError: \e[0mtry again in 45 minutes')" == "2700" ]] \
+    && echo "  ok   a window in colour still counts" || { echo "  FAIL coloured window"; fails=1; }
 
   echo "cooldown escalation (a first failure must not bench a wallet for a day)"
   [[ "$(cooldown_for auth_error 1)" -le 1800 ]] \

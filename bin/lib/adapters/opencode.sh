@@ -6,8 +6,11 @@
 #   buckets.sh (models_from_verbose), which owns the discovery machinery.
 #   Opencode also hosts its own zen models (providerID=opencode) — these form
 #   a separate bucket since they need no credential (like kilo:anon).
-# Invoke:   opencode run -m model prompt; contained with --dir when a workdir
-#   is given (FA_WORKDIR).
+# Invoke:   opencode run -m model, the prompt on stdin; contained with --dir
+#   when a workdir is given (FA_WORKDIR). Not as an argument: opencode quotes
+#   an argument holding a space and escapes its quotes, so the model read
+#   "...say \"sí\"..." for ...say "sí"... (test/e2e/real_clis.sh). Stdin
+#   reaches it byte for byte, and has no 128 KiB limit per argument.
 
 OPENCODE_AUTH="${OPENCODE_AUTH:-$HOME/.local/share/opencode/auth.json}"
 
@@ -55,10 +58,10 @@ opencode_invoke() { # $1=model $2=provider $3=prompt ; echoes output, returns rc
   local model="$1" prompt="$3" rc=0 out=""
   local t="${INVOKE_TIMEOUT:-${ATTEMPT_TIMEOUT:-${PROBE_TIMEOUT:-300}}}"
   if [[ -n "${FA_WORKDIR:-}" ]]; then
-    out="$(timeout_no_tty "$t" opencode run --dir "$FA_WORKDIR" -m "$model" "$prompt" \
-      </dev/null 2>&1)" || rc=$?
+    out="$(printf '%s' "$prompt" | timeout_no_tty "$t" opencode run --dir "$FA_WORKDIR" -m "$model" \
+      2>&1)" || rc=$?
   else
-    out="$(timeout_no_tty "$t" opencode run -m "$model" "$prompt" </dev/null 2>&1)" || rc=$?
+    out="$(printf '%s' "$prompt" | timeout_no_tty "$t" opencode run -m "$model" 2>&1)" || rc=$?
   fi
   printf '%s' "$out"
   return $rc

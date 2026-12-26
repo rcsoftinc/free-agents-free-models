@@ -871,13 +871,14 @@ Un **proyecto** es reproducible: confirma `.orch/tasks.json`, y cualquiera con s
 
 ```sh
 bash test/run_all.sh               # todas las suites, offline: CLIs de agente stub, registro fixture
-bin/lib/classify.sh --self-test    # taxonomía de errores, 43 casos, offline, ~1s
+bash test/e2e/real_clis.sh         # los opencode, kilo y pi de verdad, contra un modelo guionado en loopback
+bin/lib/classify.sh --self-test    # taxonomía de errores, 61 casos, offline, ~1s
 bin/fa doctor                      # deps, CLIs de agente+versiones, presencia, self-test, lanes
 bin/fa lanes                       # verificación de humo: >0 significa que las credenciales funcionan
 DRY_RUN_LIMIT=0 bin/run.sh --dry-run   # la cadena candidata completa, gasta nada
 ```
 
-CI ejecuta la misma suite en cada push a master y en cada pull request, en Ubuntu 24.04 y 26.04 (`.github/workflows/tests.yml`).
+CI ejecuta la misma suite en cada push a master y en cada pull request, en Ubuntu 24.04 y 26.04 (`.github/workflows/tests.yml`). Cuando cambia `bin/`, también ejecuta los CLIs de verdad, cada uno en la versión con la que se verificó su adaptador (`.github/workflows/real-clis.yml`; `test/README.md` dice qué revisa esa suite).
 
 ## Documentación
 

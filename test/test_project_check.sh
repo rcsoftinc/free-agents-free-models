@@ -25,6 +25,7 @@ cat > "$FAKE/opencode" <<'EOF'
 dir=""; prev=""
 for a in "$@"; do [[ "$prev" == "--dir" ]] && dir="$a"; prev="$a"; done
 n=$(( $(cat "$FAKE_DIR/calls" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE_DIR/calls"
+[[ "${1:-}" == run && ! -t 0 ]] && { _in="$(cat)"; [[ -n "$_in" ]] && set -- "$@" "$_in"; }   # the prompt, piped
 p="${@: -1}"; printf '%s' "$p" > "$FAKE_DIR/prompt.$n"
 act=""
 if [[ "$p" == *"The project's own check fails"* ]]; then

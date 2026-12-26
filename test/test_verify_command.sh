@@ -30,6 +30,7 @@ n=$(( $(cat "$FAKE_DIR/calls" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE_
 IFS=',' read -ra seq <<<"${FAKE_SEQ:-GOOD}"
 word="${seq[$((n - 1))]:-${seq[-1]}}"
 [[ "$word" == NONE ]] || printf '%s\n' "$word" > "${dir:-.}/out.txt"
+[[ "${1:-}" == run && ! -t 0 ]] && { _in="$(cat)"; [[ -n "$_in" ]] && set -- "$@" "$_in"; }   # the prompt, piped
 printf '%s' "${@: -1}" > "$FAKE_DIR/prompt.$n"
 if ( exec 9<>"$FREE_AGENTS_STATE/leases/b0_fp0.lock"; flock -n 9 ) 2>/dev/null
 then echo free > "$FAKE_DIR/lease.$n"; else echo held > "$FAKE_DIR/lease.$n"; fi

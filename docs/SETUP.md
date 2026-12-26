@@ -69,8 +69,8 @@ each `bin/lib/adapters/<agent>.sh` as `FA_<agent>_VERIFIED_VERSION`:
 
 | Agent | Verified | Metered | Why it matters |
 |---|---|---|---|
-| opencode | 1.18.33 | | `--dir` contains it; `run -m provider/model` |
-| kilo | 7.6.2 | | `--dir` contains it; needs `--auto` to act unattended |
+| opencode | 1.18.33 | | `--dir` contains it; `run -m provider/model`; the prompt goes on stdin (as an argument it is quoted) |
+| kilo | 7.8.18 (2026-12-26) | | `--dir` contains it; needs `--auto` to act unattended; the prompt goes on stdin (as an argument it is quoted). 7.6.2 retried a 429 until fa's timeout, so its rate limits were never seen |
 | hermes | 0.21.3 | | `-z`/`-m` are TOP-LEVEL flags, not `chat` args; needs `--provider` for non-active providers |
 | copilot | 1.0.86 | yes | allowance-based: auto-included once a token is detected, tried last; `FA_METERED=0/1` forces off/on |
 | cursor | 2026.09.18 | yes | allowance-based: auto-included once a token is detected, tried last; `FA_METERED=0/1` forces off/on |

@@ -2465,7 +2465,7 @@ pi through `run.sh` and `orch.sh`, with only the model replaced:
 `test/e2e/model_fixture.py`, the OpenAI chat protocol on 127.0.0.1, answering
 by markers in the task. Each CLI gets a throwaway HOME whose only provider is
 the fixture, with its hosted provider off and every other connection sent to a
-closed port; `NETCHECK_URL` points fa's network check at the fixture. 54
+closed port; `NETCHECK_URL` points fa's network check at the fixture. 57
 assertions, about three minutes. Not in `run_all.sh`; CI runs it
 (`.github/workflows/real-clis.yml`) when `bin/` or `test/e2e/` changes, at each
 adapter's `FA_<agent>_VERIFIED_VERSION`, or by hand with `latest` before a pin
@@ -2473,7 +2473,7 @@ is raised. hermes is left out: its `HERMES_HOME` is also its runtime, so a
 throwaway one reinstalls it from the network, and the real one is the user's
 Hermes, gateway included.
 
-Its first run found three things, all fixed:
+Its first runs found four things, all fixed:
 
 - **opencode and kilo changed every prompt.** `run` quotes an argument that
   holds a space and escapes its quotes: the model read `"...say \"sí\"..."`.
@@ -2494,6 +2494,17 @@ Its first run found three things, all fixed:
   as `/nonexistent`, and kilo reads `KILO_DB` itself as its database. fa never
   exports it, so only tests were affected; the e2e suite unsets these for the
   CLI.
+- **kilo 7.6.2, the pinned version, never gave up on a 429.** Locally (7.8.18)
+  everything passed; CI, at the pins, did not: 7.6.2 retried for as long as it
+  was let - 334 requests in 40 s with `Retry-After: 0`, and still retrying after
+  150 s with no header - so fa saw a timeout, not the rate limit, the wallet
+  stayed in and each of its models would hang for the attempt timeout. 7.8.18
+  retries five times and prints the provider's words (13 s, or 84 s with no
+  header). The pin is now 7.8.18 (it only feeds `fa doctor`'s "differs"), and
+  the suite asserts a rate limit comes back from the CLI, not from fa's timeout.
+  The fixture's `FX_429_BARE` is the 429 with no header. The storm also pushed
+  the fixture past 999 requests, which the suite's three-digit file names
+  could not count; it reads any length now.
 
 Left as it is, on evidence: opencode prints only the provider's message for a
 401, not the status, so a provider whose message lacks words like "invalid api
@@ -2503,6 +2514,7 @@ would be one. fa's own state on this machine has never met it, so classify is
 unchanged; the fixture's 401 says "Invalid API Key".
 
 Mutations, each caught by the e2e suite: the prompt as an argument for opencode,
-the same for kilo, and `strip_ansi` removed from retry_after_secs (5460s, not
-fa's 600s). The classify self-test has the red-first line and a coloured window
+the same for kilo, `strip_ansi` removed from retry_after_secs (5460s, not fa's
+600s), and kilo 7.6.2 on PATH (the rate limit came back from fa's timeout,
+180s). The classify self-test has the red-first line and a coloured window
 that must still count.

@@ -14,7 +14,11 @@ KILO_CONFIG="${KILO_CONFIG:-$HOME/.config/kilo/kilo.jsonc}"
 
 FA_kilo_BINARY="kilo"
 FA_kilo_METERED=0
-FA_kilo_VERIFIED_VERSION="7.6.2"
+# 7.8.18 since 2026-12-26: 7.6.2 never gave up on a 429 - it retried until fa's
+# attempt timeout, so a rate-limited wallet looked like a hung model and was
+# never cooled (test/e2e/real_clis.sh, in CI). 7.8.18 retries five times, then
+# prints the provider's words.
+FA_kilo_VERIFIED_VERSION="7.8.18"
 FA_kilo_VERSION_BIN="kilo"
 FA_kilo_INSTALL_URL="https://kilo.ai/cli/install"
 FA_kilo_BIN_DIR=".kilo/bin"

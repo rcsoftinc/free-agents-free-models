@@ -63,8 +63,8 @@ d, first, want = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 def text(m):
     c = m.get("content")
     return " ".join(p.get("text", "") for p in c if isinstance(p, dict)) if isinstance(c, list) else (c or "")
-for f in sorted(os.listdir(d)):
-    if int(f[4:7]) <= first:
+for f in sorted(os.listdir(d), key=lambda f: int(f[4:-5])):
+    if int(f[4:-5]) <= first:
         continue
     body = json.load(open(os.path.join(d, f)))["body"]
     if any(m.get("role") == "user" and want in text(m) for m in body.get("messages") or []):
@@ -177,7 +177,12 @@ last line"
     'model_saw "$n" "$task"'
 
   # 2. What a provider's refusal looks like by the time it reaches fa.
+  t0=$SECONDS
   run_cli "$a" "$W" "FX_429 do the work"
+  # kilo 7.6.2 retried a 429 for as long as it was let, so fa saw a timeout and
+  # never the rate limit: the wallet stayed in, and every model on it hung.
+  assert_true "$a: a rate limit comes back from the CLI, not from fa's timeout ($((SECONDS - t0))s)" \
+    '[[ $((SECONDS - t0)) -lt 120 ]]'
   # What fa read is on the wallet: RUN-META's state is the whole chain's.
   assert_eq "$a: a rate limit ends the chain, not taken as work" "$rc" "2"
   assert_eq "  ...read as a rate limit, which cools the wallet" "$(wallet_state)" "rate_limited"

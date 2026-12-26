@@ -75,7 +75,8 @@ Per CLI it checks:
 
 - the file lands in the folder fa named, by the CLI's own tool, and nowhere else;
 - the task reaches the model byte for byte: quotes, accents, `$`, a line of dashes;
-- a 429 is `rate_limited` and cools the wallet, and the breaker's window is fa's;
+- a 429 comes back from the CLI, not from fa's timeout, is `rate_limited` and
+  cools the wallet, and the breaker's window is fa's;
 - a rejected key is `auth_error`;
 - a model it does not know rests for fa's first window;
 - a worker that asks makes `run.sh` exit 7, with the question;
@@ -95,7 +96,7 @@ hermes is not covered. Its `HERMES_HOME` holds its runtime as well as its config
 so a throwaway one makes it reinstall itself from the network, and the real one
 is the user's Hermes, gateway and all.
 
-What it found on its first run (all fixed):
+What it found on its first runs (all fixed):
 
 - **opencode and kilo changed the prompt.** Given as an argument, a message with
   a space is wrapped in quotes and its own quotes are escaped, so the model read
@@ -108,6 +109,9 @@ What it found on its first run (all fixed):
   reads a real credential, and kilo reads that variable as its own database
   path. The e2e suite unsets these variables for the CLI, whose HOME is already
   a throwaway one.
+- **kilo 7.6.2 never gave up on a 429.** It retried until fa's timeout, so fa
+  saw a hung model, never the rate limit, and the wallet stayed in. Only CI ran
+  that version; the pin is now 7.8.18, which gives up after five retries.
 
 ## Not yet covered
 

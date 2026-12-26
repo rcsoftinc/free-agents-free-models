@@ -21,13 +21,14 @@ test/stubs/ decide by markers in their arguments:
   FX_ASK                       ask instead of doing the task (---QUESTION---).
   FX_429 / FX_401 / FX_500     answer with that HTTP error and a provider-style
                                body, so the test sees what the CLI prints for it.
+                               FX_429 says Retry-After: 0; FX_429_BARE says
+                               nothing, as a provider that sets no header.
   (none)                       say the work is done.
 
 A request with no tools (a CLI's own side call, such as a session title) gets a
 short text, and so does any GET - a model list, or fa's network check
 (NETCHECK_URL). Every request is kept, as req-NNN.json in the log directory, for
-the test to check what the CLI actually sent. A 429 says Retry-After: 0, so a
-CLI that retries on its own gives up in seconds rather than minutes.
+the test to check what the CLI actually sent.
 
 Usage: model_fixture.py LOG_DIR PORT_FILE   (binds 127.0.0.1 on a free port,
 writes the port to PORT_FILE once it listens)
@@ -46,7 +47,9 @@ os.makedirs(LOG_DIR, exist_ok=True)
 COUNT = [0]
 LOCK = threading.Lock()  # a CLI sends its side calls (a title) alongside the task
 
-ERRORS = {
+ERRORS = {  # FX_429_BARE first: its name holds FX_429
+    "FX_429_BARE": (429, {"error": {"message": "Rate limit exceeded: free-models-per-day. Add 10 credits to unlock 1000 free model requests per day",
+                                    "code": 429}}),
     "FX_429": (429, {"error": {"message": "Rate limit exceeded: free-models-per-day. Add 10 credits to unlock 1000 free model requests per day",
                                "code": 429}}),
     "FX_401": (401, {"error": {"message": "Invalid API Key", "code": 401}}),
@@ -84,10 +87,10 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def send_json(self, code, payload):
+    def send_json(self, code, payload, retry_now=False):
         data = json.dumps(payload).encode()
         self.send_response(code)
-        if code == 429:  # retry at once: what is under test is what the CLI says at the end
+        if retry_now:  # what is under test is what the CLI says at the end, not its wait
             self.send_header("Retry-After", "0")
             self.send_header("retry-after-ms", "1")
         self.send_header("Content-Type", "application/json")
@@ -118,7 +121,7 @@ class Handler(BaseHTTPRequestHandler):
 
         for marker, (code, payload) in ERRORS.items():
             if marker in task:
-                self.send_json(code, payload)
+                self.send_json(code, payload, retry_now=(marker == "FX_429"))
                 return
 
         if not tools:

@@ -207,8 +207,9 @@ shows credits left, and a spent allowance drops off the lane list on its own.
 
 ## What is deliberately NOT tested
 
-- **Real agent behaviour.** Everything runs against stubs; whether a free model
-  can follow a spec is not assertable here.
+- **Real model behaviour.** The offline suite runs against stubs, and
+  `test/e2e/` runs the real CLIs against a scripted model; whether a free model
+  can follow a spec is not assertable either way.
 - **Live provider failures.** The taxonomy is tested against captured error
   strings. **Real error text from the user is the only source of truth for this
   layer** — two of four messages they pasted were misclassified.
@@ -2453,3 +2454,55 @@ Ten mutations, each caught: rc 7 not blocked in a task, a job that asked shown
 FAILED, a plan's waiting count dropped, `asked` missing from `job_state`, the
 count not passed, `--news` or `--clean` skipping `asked`, `job_waiting`
 ignoring rc 7, the planner rule cut, and `ASKED` missing from `job_label`.
+
+## Feature: the real CLIs against a scripted model, and what they showed (2026-12-26)
+
+The third idea from the Gentleman-Programming repositories (gentle-ai's E2E runs
+a real runtime against a scripted model). The offline suite stubs every CLI, so
+it proves fa and nothing about the CLIs; pi 1.4.0's flag broke every real task
+while it stayed green. `test/e2e/real_clis.sh` runs the real opencode, kilo and
+pi through `run.sh` and `orch.sh`, with only the model replaced:
+`test/e2e/model_fixture.py`, the OpenAI chat protocol on 127.0.0.1, answering
+by markers in the task. Each CLI gets a throwaway HOME whose only provider is
+the fixture, with its hosted provider off and every other connection sent to a
+closed port; `NETCHECK_URL` points fa's network check at the fixture. 54
+assertions, about three minutes. Not in `run_all.sh`; CI runs it
+(`.github/workflows/real-clis.yml`) when `bin/` or `test/e2e/` changes, at each
+adapter's `FA_<agent>_VERIFIED_VERSION`, or by hand with `latest` before a pin
+is raised. hermes is left out: its `HERMES_HOME` is also its runtime, so a
+throwaway one reinstalls it from the network, and the real one is the user's
+Hermes, gateway included.
+
+Its first run found three things, all fixed:
+
+- **opencode and kilo changed every prompt.** `run` quotes an argument that
+  holds a space and escapes its quotes: the model read `"...say \"sí\"..."`.
+  Exact strings - what #22 makes travel verbatim - reached the model altered.
+  Both adapters now pipe the prompt on stdin, which arrives byte for byte (and
+  has no 128 KiB per-argument limit). The shared stub and the nine test fakes
+  that read their arguments take a piped prompt as one.
+- **A colour code was read as a retry window.** `retry_after_secs` took the
+  first `<n>m` in the output, and opencode and kilo colour theirs even with no
+  terminal. An error that opens in red - opencode's for a model it does not
+  know, `\e[91m\e[1mError:` - rested the model 91 minutes in place of fa's
+  window, every time: a provider blip (10 minutes) waited nine times too long,
+  and a vanished model never backed off toward 72 hours. A leading reset,
+  `\e[0m`, read as 0 and was ignored, which is why a 429 never showed it.
+  `strip_ansi` (classify.sh) now runs before classify_ex and retry_after_secs
+  read anything, and error_excerpt uses it instead of its own copy.
+- **The harness's guard broke kilo.** It exports every adapter path variable
+  as `/nonexistent`, and kilo reads `KILO_DB` itself as its database. fa never
+  exports it, so only tests were affected; the e2e suite unsets these for the
+  CLI.
+
+Left as it is, on evidence: opencode prints only the provider's message for a
+401, not the status, so a provider whose message lacks words like "invalid api
+key" or "unauthorized" is read as `dead` (the model's fault) rather than
+`auth_error` (the wallet's). OpenRouter's wording for a missing or unknown key
+would be one. fa's own state on this machine has never met it, so classify is
+unchanged; the fixture's 401 says "Invalid API Key".
+
+Mutations, each caught by the e2e suite: the prompt as an argument for opencode,
+the same for kilo, and `strip_ansi` removed from retry_after_secs (5460s, not
+fa's 600s). The classify self-test has the red-first line and a coloured window
+that must still count.

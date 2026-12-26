@@ -20,6 +20,7 @@ cat > "$FAKE/opencode" <<'EOF'
 dir=""; prev=""
 for a in "$@"; do [[ "$prev" == "--dir" ]] && dir="$a"; prev="$a"; done
 echo x >> "$FAKE_DIR/calls"
+[[ "${1:-}" == run && ! -t 0 ]] && { _in="$(cat)"; [[ -n "$_in" ]] && set -- "$@" "$_in"; }   # the prompt, piped
 w="$(grep -oE 'WRITE:[a-z0-9]+' <<<"${@: -1}" | head -1)"
 printf '%s\n' "${w#WRITE:}" > "${dir:-.}/out.txt"
 printf '{"ok":true,"agent":"opencode","summary":"wrote %s"}' "${w#WRITE:}"

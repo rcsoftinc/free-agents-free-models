@@ -46,7 +46,7 @@ bash bin/lib/classify.sh --self-test   # the error taxonomy, ~1s
 | `test_push_mode.sh` | `mode: push` against a bare origin and the gh stub: refused before any work without `origin` or a logged-in gh; the run builds on a new `fa/` branch in its own worktree - the working directory keeps its commit, its branch and none of the work - with each task's declared files committed (undeclared ones never pushed); pushed, a pull request opened, CI waited for through a running check; a CI failure goes to a worker with its log and the fix is pushed, bounded by `FA_CI_FIX_ROUNDS`, and the CI files stay read-only; `automerge` merges only checked work, by whichever method the repository allows, and a pull-request workflow that has not reported yet is never taken for "no CI"; a failing project check opens a draft and waits on nothing; a plan keeps its branch and pull request while it is open (`resume`, the same plan again - which with nothing new pushes nothing), and a merged one or a new plan starts anew; a lost worktree is warned about; gh always means origin; `strict` pushes nothing and never calls gh; `setup:` runs in the run's worktree before any task, so a verify that needs it passes, and it leaves nothing in your working directory |
 | `test_worktree_pool.sh` | The worktree pool: a slot survives separate orch.sh invocations, a stray file a prior task left is cleaned before the next task, a corrupted slot is recreated rather than failing the task; `setup:` runs once in a slot (when it is created, when none ran there, when the line changes), what it installs survives the slot's reset, a failing setup is reported, journaled and shown by `fa status` with the task still running and the next one trying again, and without a setup a reset still removes ignored files |
 | `test_new_plan.sh` | A new plan starts a new run record: a second plan's task with an old task's id runs instead of reading as done, and the old journal is kept in `.orch/history/`; running the same plan again, `resume` after editing the plan, and a dry run keep the journal; a journal from before plans were recorded is kept when this plan has every task it names |
-| `test_herdr.sh` | Outside herdr a job never calls it; inside, a detached job opens its own tab, keeping the user's focus and never splitting their pane, following the job; the tab and sidebar name the agent working there, each attempt's own, with report numbers that only go up, then idle and a notification saying `done` - or `FAILED rc=N` with the attention sound; each task of a dispatch gets its own tab showing only its lines, with its own end state (`waiting for a free lane` is not failure), keeps it when requeued, and never relabels the plan's; herdr failing, hanging (every call time-boxed) or switched off (`FA_HERDR=0`) never costs the job; `--clean` closes only the tabs of finished jobs |
+| `test_herdr.sh` | Outside herdr a job never calls it; inside, a detached job opens its own tab, keeping the user's focus and never splitting their pane, following the job; the tab and sidebar name the agent working there, each attempt's own, with report numbers that only go up, then idle and a notification saying `done` - or `FAILED rc=N` with the attention sound, or herdr's `blocked` with that sound when a worker asked (`ASKED - waiting on your answer`, `done - N question(s) waiting on you`), which `fa jobs` lists as `ASKED`; each task of a dispatch gets its own tab showing only its lines, with its own end state (`waiting for a free lane` is not failure), keeps it when requeued, and never relabels the plan's; herdr failing, hanging (every call time-boxed) or switched off (`FA_HERDR=0`) never costs the job; `--clean` closes only the tabs of finished jobs |
 | `test_detach.sh` | `fa run --detach` and `fa dispatch --detach` return at once (measured through `$(...)`, which would wait on a leaked stdout) while the work runs on; a job outlives its caller's killed process group; `fa jobs` / `fa jobs <id>` / `fa status` report running, done, FAILED and DIED; a detached dispatch runs a chain through orch, writes its tasks' files and lists them as hands-off; a second dispatch or a resume is refused while a run holds the project; mistakes (no plan, a stdin prompt) fail in the foreground; `--news` reports each ending exactly once, names what still runs, and is silent when nothing happened; `--clean` never touches a running job |
 | `test_schedule_cron.sh` | The installed line actually WORKS when run the way cron runs it (`env -i`, bare system `PATH`, `/bin/sh -c`): the refresh restores the saved `PATH`, finds the agents, writes the registry, stamps start and finish in the log and leaves the crontab alone; without its saved `PATH`, and on the pre-fix line, it fails loudly with the cause and the `PATH` it searched; `fa doctor`'s daily refresh section reports each of these |
 
@@ -55,15 +55,71 @@ deliberately broken in `bin/` and each suite caught it. A passing test that does
 not fail when the code is broken is worse than no test, so treat mutation-testing
 as part of adding one.
 
+## The real CLIs: `e2e/`
+
+A stub proves fa's own logic and nothing about the CLI it stands in for. pi
+1.4.0 broke every real task through a flag while this suite stayed green.
+`e2e/real_clis.sh` runs the real `opencode`, `kilo` and `pi` through `run.sh`
+and `orch.sh`, the way a real task does, and replaces only the model:
+`e2e/model_fixture.py` speaks the OpenAI chat protocol on 127.0.0.1 and answers
+by markers in the task (`FX_WRITE:<file>:<base64>` calls the CLI's own write
+tool, `FX_ASK` asks, `FX_429` / `FX_401` / `FX_500` refuse as a provider does).
+
+```sh
+bash test/e2e/real_clis.sh                   # every one installed
+FA_E2E_AGENTS=pi bash test/e2e/real_clis.sh  # one
+FA_E2E_KEEP=1 ...                            # keep the requests and each call's log
+```
+
+Per CLI it checks:
+
+- the file lands in the folder fa named, by the CLI's own tool, and nowhere else;
+- the task reaches the model byte for byte: quotes, accents, `$`, a line of dashes;
+- a 429 is `rate_limited` and cools the wallet, and the breaker's window is fa's;
+- a rejected key is `auth_error`;
+- a model it does not know rests for fa's first window;
+- a worker that asks makes `run.sh` exit 7, with the question;
+- a one-task plan builds in its own copy, its file checked, and lands, with the
+  decision log in the model's prompt.
+
+Nothing leaves the machine. Each CLI gets a throwaway HOME whose only provider is
+the fixture, its hosted provider is turned off, and its other traffic goes to a
+closed port. fa's network check (`NETCHECK_URL`) asks the fixture.
+
+It is not in `run_all.sh`, which must pass with no CLI installed.
+`.github/workflows/real-clis.yml` runs it when `bin/` or `e2e/` changes, with each
+CLI at its adapter's `FA_<agent>_VERIFIED_VERSION`. Run that workflow by hand with
+`latest` before raising a pin.
+
+hermes is not covered. Its `HERMES_HOME` holds its runtime as well as its config,
+so a throwaway one makes it reinstall itself from the network, and the real one
+is the user's Hermes, gateway and all.
+
+What it found on its first run (all fixed):
+
+- **opencode and kilo changed the prompt.** Given as an argument, a message with
+  a space is wrapped in quotes and its own quotes are escaped, so the model read
+  `\"sí\"` for `"sí"`. Both now get it on stdin, which arrives unchanged.
+- **A colour code was read as a retry window.** An error that opens in red
+  (`\e[91m`, opencode's for a model it does not know) rested the model 91
+  minutes, every time, in place of fa's own window. `strip_ansi` now runs before
+  any text is read.
+- **The harness broke kilo.** It points `KILO_DB` at `/nonexistent`, so no suite
+  reads a real credential, and kilo reads that variable as its own database
+  path. The e2e suite unsets these variables for the CLI, whose HOME is already
+  a throwaway one.
+
 ## Not yet covered
 
 Nothing structural. Every `bin/` script has a suite, and every suite has been
 mutation-tested. What is NOT tested, deliberately:
 
-- **Real agent behaviour.** Everything here runs against stubs. Whether a given
-  free model can follow a spec is not a property this suite can assert.
-- **Real provider failures.** The taxonomy is tested against captured error
-  strings (`bin/lib/classify.sh --self-test`), not live 429s.
+- **Real model behaviour.** Even `e2e/` scripts the model. Whether a given free
+  model can follow a spec is not a property a suite can assert.
+- **Live provider failures.** The taxonomy is tested against captured error
+  strings (`bin/lib/classify.sh --self-test`), and `e2e/` shows how each CLI
+  prints the errors the fixture sends - in the words the fixture chose, not a
+  live provider's.
 
 ## How the concurrency test detects a violation
 
@@ -137,6 +193,6 @@ end_suite
 final_report
 ```
 
-Stub modes: `success ratelimit error hang slow plan`, set with
+Stub modes: `success ratelimit error hang slow plan ask`, set with
 `mode_for opencode hang` (agent name lowercase — the stub reads `${basename}_STUB_MODE`;
 the `pi` stub implements `success ratelimit error hang slow`).

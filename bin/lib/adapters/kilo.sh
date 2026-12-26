@@ -5,7 +5,9 @@
 #   "kilo:unauthenticated"; extra OpenAI-compatible providers configured in
 #   kilo.jsonc are emitted per key.
 # Models:   `kilo models --verbose` - shared parser with opencode, in buckets.sh.
-# Invoke:   kilo run --auto; contained with --dir when a workdir is given.
+# Invoke:   kilo run --auto, the prompt on stdin; contained with --dir when a
+#   workdir is given. Stdin for the reason opencode.sh gives: as an argument
+#   it reaches the model in quotes, its own quotes escaped.
 
 KILO_DB="${KILO_DB:-$HOME/.local/share/kilo/kilo.db}"
 KILO_CONFIG="${KILO_CONFIG:-$HOME/.config/kilo/kilo.jsonc}"
@@ -82,10 +84,10 @@ kilo_invoke() { # $1=model $2=provider $3=prompt ; echoes output, returns rc
   local model="$1" prompt="$3" rc=0 out=""
   local t="${INVOKE_TIMEOUT:-${ATTEMPT_TIMEOUT:-${PROBE_TIMEOUT:-300}}}"
   if [[ -n "${FA_WORKDIR:-}" ]]; then
-    out="$(timeout_no_tty "$t" kilo run --dir "$FA_WORKDIR" -m "$model" --auto "$prompt" \
-      </dev/null 2>&1)" || rc=$?
+    out="$(printf '%s' "$prompt" | timeout_no_tty "$t" kilo run --dir "$FA_WORKDIR" -m "$model" --auto \
+      2>&1)" || rc=$?
   else
-    out="$(timeout_no_tty "$t" kilo run -m "$model" --auto "$prompt" </dev/null 2>&1)" || rc=$?
+    out="$(printf '%s' "$prompt" | timeout_no_tty "$t" kilo run -m "$model" --auto 2>&1)" || rc=$?
   fi
   printf '%s' "$out"
   return $rc

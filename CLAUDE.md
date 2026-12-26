@@ -111,6 +111,10 @@ bash test/run_all.sh          # must print ALL SUITES PASSED
 bin/fa doctor                 # registry state must not have regressed
 ```
 
+A change to an adapter, run.sh, orch.sh or classify.sh: also run
+`bash test/e2e/real_clis.sh`, the real CLIs against a scripted model on
+loopback (no credential, no provider). It skips a CLI that is not installed.
+
 CI runs the same suite on every push to master and every pull request
 (`.github/workflows/tests.yml`, Ubuntu 24.04 and 26.04), on machines with none
 of your agent CLIs, credentials or git identity. A test that passes here and

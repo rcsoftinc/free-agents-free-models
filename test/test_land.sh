@@ -25,6 +25,7 @@ cat > "$FAKE/opencode" <<'EOF'
 #!/usr/bin/env bash
 dir=""; prev=""
 for a in "$@"; do [[ "$prev" == "--dir" ]] && dir="$a"; prev="$a"; done
+[[ "${1:-}" == run && ! -t 0 ]] && { _in="$(cat)"; [[ -n "$_in" ]] && set -- "$@" "$_in"; }   # the prompt, piped
 p="${@: -1}"; act=""
 if [[ "$p" == *"The project's own check fails"* ]]; then act="${FAKE_FIX:-}"
 else for k in A B; do v="FAKE_$k"; [[ "$p" == *"DO_$k"* ]] && act="${!v:-}"; done; fi

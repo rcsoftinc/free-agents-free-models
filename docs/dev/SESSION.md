@@ -8,7 +8,7 @@
 
 **Complete, working, and proven on a real project.** Published (public) at
 `github.com/rcsoftinc/free-agents-free-models`. Full suite green:
-**1601 assertions, 54 suites, offline** - and CI runs it on every push to master and
+**1620 assertions, 54 suites, offline** - and CI runs it on every push to master and
 every pull request (GitHub Actions, Ubuntu 24.04 + 26.04).
 
 **It has built real software unattended.** All independently verified against what
@@ -2416,3 +2416,40 @@ coordinator reads:
 
 ALIGNMENT.md was left as it is: it is the design history up to 2026-08-30, and
 this file is where the current state lives.
+
+## Feature: a question shows as blocked, and requirements travel verbatim (2026-12-26)
+
+Two ideas taken from reading the Gentleman-Programming repositories, one of them
+because it exposed a bug of #20:
+
+- **herdr's `blocked` state for a question** (gentle-agent-state uses working /
+  blocked / idle for the same thing). #20 taught workers to ask, but herdr was
+  never told: `herdr_task_ended 7` fell through to `FAILED rc=7`, a detached `fa
+  run` whose worker asked was `FAILED rc=7` in `fa jobs` and in herdr, and a
+  dispatch that ended with questions waiting said "done" with the done sound -
+  each while the work waited on the user. Now a task that asked reports
+  `--state blocked` ("asked a question - waiting on you"); a job whose worker
+  asked ends `ASKED - waiting on your answer`, and a plan that left questions
+  ends `done - N question(s) waiting on you`, both blocked and with the
+  attention sound. `job_state` has `asked` (rc 7), `job_label` prints `ASKED`,
+  `--news` and `--clean` treat it as ended, and `job_waiting` reads the count -
+  1 for rc 7, else the "N question(s) waiting on you" line orch.sh logs.
+  `herdr_view_idle` became `herdr_view_ended`, taking the state.
+- **Requirements travel verbatim** (gentle-shell#1718: a 73-line paraphrased
+  spec left 13 of 26 hidden checks failing; handing it over by reference fixed
+  it). The coordinator prompt, AGENTS.md Phase 1, the skill card and the
+  planner prompt now say: the user's exact strings, messages, formats and
+  examples go word for word and in their own language into a committed file
+  named in `read`, never reworded, shortened or translated into a prompt. A
+  translation matters here as much as a paraphrase: it changes text a user
+  will see. Both READMEs have it as a principle next to "Point, don't paste".
+
+The opencode/kilo/hermes stub has an `ask` mode. `test_herdr.sh` (72) covers the
+task's state for every rc, a detached run that asked end to end (blocked, the
+request sound, never FAILED, `ASKED` in `fa jobs` and `--news`, removed by
+`--clean`), a dispatch that left one, and `job_waiting`; `test_read_first.sh`
+and `test_bootstrap.sh` pin the rule in the planner and coordinator prompts.
+Ten mutations, each caught: rc 7 not blocked in a task, a job that asked shown
+FAILED, a plan's waiting count dropped, `asked` missing from `job_state`, the
+count not passed, `--news` or `--clean` skipping `asked`, `job_waiting`
+ignoring rc 7, the planner rule cut, and `ASKED` missing from `job_label`.

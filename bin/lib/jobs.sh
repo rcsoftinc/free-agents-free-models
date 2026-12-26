@@ -99,14 +99,16 @@ job_run() { # $1=job dir; rest = fa arguments. The detached half of job_start.
   "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/fa" "$@" || rc=$?
   now_epoch > "$dir/finished_at"
   printf '%s\n' "$rc" > "$dir/rc.tmp" && mv "$dir/rc.tmp" "$dir/rc"
-  herdr_report "$dir" ended "$rc"
+  herdr_report "$dir" ended "$rc" "$(job_waiting "$dir")"
   return "$rc"
 }
 
-job_state() { # $1=job dir -> starting | running | done | failed | died
+job_state() { # $1=job dir -> starting | running | done | asked | failed | died
   local dir="$1" pid
   if [[ -f "$dir/rc" ]]; then
-    [[ "$(cat "$dir/rc")" == "0" ]] && echo done || echo failed
+    # 7: a `fa run` whose worker asked instead of guessing - not a failure, and
+    # nothing landed; it waits on an answer (run.sh).
+    case "$(cat "$dir/rc")" in 0) echo done ;; 7) echo asked ;; *) echo failed ;; esac
     return 0
   fi
   pid="$(cat "$dir/pid" 2>/dev/null || true)"
@@ -135,12 +137,21 @@ job_elapsed() { # $1=job dir -> e.g. 4m07s
   printf '%dm%02ds' $(( (e - s) / 60 )) $(( (e - s) % 60 ))
 }
 
-job_label() { # $1=job dir -> starting | running | done | FAILED rc=N | DIED
+job_label() { # $1=job dir -> starting | running | done | ASKED | FAILED rc=N | DIED
   case "$(job_state "$1")" in
+    asked)  printf 'ASKED' ;;
     failed) printf 'FAILED rc=%s' "$(cat "$1/rc")" ;;
     died)   printf 'DIED' ;;
     *)      job_state "$1" ;;
   esac
+}
+
+# How many questions an ended job left waiting on you: 1 for a `fa run` whose worker
+# asked, the count a dispatch logged at its end, or nothing.
+job_waiting() { # $1=job dir
+  [[ -f "$1/rc" ]] || return 0
+  if [[ "$(cat "$1/rc")" == 7 ]]; then echo 1; return 0; fi
+  grep -m1 -oE '[0-9]+ question\(s\) waiting on you' "$1/log" 2>/dev/null | grep -oE '^[0-9]+' || true
 }
 
 job_line() { # $1=job dir -> one row for a listing
@@ -185,7 +196,7 @@ jobs_clean() { # drop finished and dead jobs; a running one is never touched
   while IFS= read -r d; do
     [[ -z "$d" ]] && continue
     case "$(job_state "$d")" in
-      done|failed|died)
+      done|asked|failed|died)
         # Its herdr tabs too - fa opened them, so fa may close them. Never any other.
         # Closing a tab's only pane closes the tab.
         for p in "$d/herdr_pane" "$d"/tasks/*/herdr_pane; do
@@ -207,7 +218,7 @@ jobs_news() {
   while IFS= read -r d; do
     [[ -z "$d" ]] && continue
     case "$(job_state "$d")" in
-      done|failed|died)
+      done|asked|failed|died)
         [[ -f "$d/seen" ]] && continue
         : > "$d/seen"; n=$((n+1))
         printf 'ended: %s %s after %s - %s\n' "$(basename "$d")" "$(job_label "$d")" \

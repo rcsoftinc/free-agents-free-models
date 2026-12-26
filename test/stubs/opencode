@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Stub agent (opencode/kilo/hermes) for offline, deterministic testing.
 # Behavior is controlled by env vars:
-#   <AGENT>_STUB_MODE  : success | ratelimit | error   (default: success)
+#   <AGENT>_STUB_MODE  : success | ratelimit | error | ask (a question) | ...   (default: success)
 #   GOOD_MODEL         : if set and equals the -m model_id, force success
 #   STUB_LOG           : if set, append invocations to this file
 #   STUB_PROMPT_DIR    : if set, leave each call's arguments there, one file each
@@ -150,6 +150,11 @@ if printf '%s' "$*" | grep -q 'Context from the tasks you depend on'; then
 fi
 
 case "$MODE" in
+  ask)
+    # A worker that would have to guess, and asks instead (run.sh --ask).
+    printf 'I cannot do this without a decision.\n---QUESTION---\nShould ids be uuid or int?\n'
+    exit 0
+    ;;
   ratelimit)
     # Exact OpenRouter credit/in-flight message; exits 0 (the bug we reproduce)
     printf 'Error: This request would exceed your available credits given your in-flight requests. Retry after in-flight requests settle, or add credits.'

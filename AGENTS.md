@@ -82,6 +82,10 @@ in `read` instead of quoting it, and put what holds for **every** task in the
 decision log (`.orch/decisions.md`), which every worker is given, instead of
 repeating it in each prompt.
 
+Requirements travel verbatim: the user's exact strings, error messages, formats
+and examples go word for word, in their own language, into a committed file named
+in `read` - never reworded, shortened or translated into the prompt.
+
 ```json
 { "tasks": [
     { "id": "api",

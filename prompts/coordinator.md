@@ -227,6 +227,13 @@ it does. So **point, do not paste**:
 - In the prompt, say only what no file says: the decision, the interface, the
   edge cases, what not to touch. "Add a reader for site X the way
   `src/sites/y.ts` reads Y" is a spec once that file is in `read`.
+- **Requirements travel verbatim.** Exact strings, error messages, formats and
+  examples the user gave are never reworded, shortened or translated - a
+  paraphrase drops exactly the detail a check looks for, and a translation
+  changes text the user will see. Write them, word for word and in their own
+  language, into a committed file (one numbered item each: S1, S2, ...), name it
+  in `read`, and let the prompt point at it: "implement S1-S4 of
+  docs/specs/export.md". The worker's report says which items it covered.
 - Know which copy it sees: in a git project, the last commit plus what this run
   has already committed - never what is not committed. Commit what a worker must
   see before you dispatch; a `read` path that is only in the working directory is

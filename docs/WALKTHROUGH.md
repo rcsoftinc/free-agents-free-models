@@ -433,8 +433,10 @@ and the job's log:
 Nothing it had written counted as work, and its lane was not blamed for asking.
 With `import` blocked, nothing else was left to run.
 
-At 10:52 a herdr notification slides in, **fa j1 done**, with its "done" sound,
-and the sidebar badge turns to **done**.
+At 10:52 a herdr notification slides in, **fa j1 done - 1 question(s) waiting on
+you**, with herdr's attention sound rather than the "done" one, and the sidebar
+badge turns to **blocked**, herdr's state for an agent waiting on a person: the
+plan ran, and part of it is waiting on you.
 
 ## Chapter 9: 11:05. Review: trust, but run it
 

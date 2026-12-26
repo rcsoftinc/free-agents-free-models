@@ -137,6 +137,10 @@ clear_modes; mode_for opencode planbad; mode_for kilo planbad
 timeout 120 "$REPO/bin/plan.sh" -w "$PROJ" -o "$PROJ/x.json" --max-tries 1 "build" >/dev/null 2>&1
 assert_contains "the planner is told what read is for" "$(cat "$PROMPTS"/prompt.* 2>/dev/null)" '"read" lists the files the worker must read before it starts'
 assert_contains "and that a worker can open any file" "$(cat "$PROMPTS"/prompt.* 2>/dev/null)" "can open any file in it"
+# A paraphrased spec loses what a check looks for (gentle-shell#1718); a translated
+# one changes text a user will see.
+assert_contains "and that exact text in the goal travels word for word" \
+  "$(cat "$PROMPTS"/prompt.* 2>/dev/null)" "word for word, in the GOAL's language. Never reword,"
 clear_modes
 rm -rf "$PROJ"
 

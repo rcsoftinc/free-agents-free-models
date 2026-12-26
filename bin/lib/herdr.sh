@@ -81,31 +81,37 @@ herdr_agent_working() { # $1=agent
   return 0
 }
 
-herdr_view_idle() { # $1=view folder $2=message; keeps the agent's name, or says fa
+# How a view ended: idle, or blocked when it waits on you - a worker asked instead
+# of guessing, and herdr's blocked is the state that says a person is needed.
+herdr_view_ended() { # $1=view folder $2=message [$3=idle|blocked]; keeps the agent's name, or says fa
   local pane agent
   pane="$(cat "$1/herdr_pane" 2>/dev/null || true)"
   [[ -n "$pane" ]] || return 0
   agent="$(cat "$1/herdr_agent" 2>/dev/null || true)"
-  hcall pane report-agent --source fa --agent "${agent:-fa}" --state idle \
+  hcall pane report-agent --source fa --agent "${agent:-fa}" --state "${3:-idle}" \
     --message "$2" --seq "$(now_ms)" "$pane" >/dev/null
   return 0
 }
 
 # A task's sidebar state once it ends. Only ever a task's: a plan's tab says how the
-# plan ended, and exit 5 is not failure, just no lane free yet (see run.sh).
+# plan ended. Exit 5 is not failure, just no lane free yet (see run.sh), and 7 is
+# not failure either: the worker asked, and the task waits on an answer.
 herdr_task_ended() { # $1=rc
   [[ "${FA_HERDR_VIEW:-}" == */tasks/* ]] && herdr_on || return 0
-  local verdict
+  local verdict state=idle
   case "$1" in
     0) verdict="done" ;;
     5) verdict="waiting for a free lane" ;;
+    7) verdict="asked a question - waiting on you"; state=blocked ;;
     *) verdict="FAILED rc=$1" ;;
   esac
-  herdr_view_idle "$FA_HERDR_VIEW" "$(basename "$FA_HERDR_VIEW") $verdict"
+  herdr_view_ended "$FA_HERDR_VIEW" "$(basename "$FA_HERDR_VIEW") $verdict" "$state"
 }
 
-herdr_report() { # $1=job folder $2=working|ended [$3=rc]: the sidebar, and the end
-  local dir="$1" pane id cmd verdict sound
+# A job that ended with questions waiting ($4, from job_waiting) is blocked, not
+# done: the sidebar says so and the notification asks for attention.
+herdr_report() { # $1=job folder $2=working|ended [$3=rc] [$4=questions waiting]: the sidebar, and the end
+  local dir="$1" pane id cmd verdict sound state=idle
   herdr_on || return 0
   pane="$(cat "$dir/herdr_pane" 2>/dev/null || true)"
   id="$(basename "$dir")"; cmd="$(cat "$dir/cmd" 2>/dev/null || true)"
@@ -116,7 +122,12 @@ herdr_report() { # $1=job folder $2=working|ended [$3=rc]: the sidebar, and the 
   fi
   verdict="done"; sound="done"
   [[ "${3:-}" == 0 ]] || { verdict="FAILED rc=${3:-?}"; sound="request"; }
-  herdr_view_idle "$dir" "$id $verdict"
+  if [[ "${3:-}" == 7 ]]; then
+    verdict="ASKED - waiting on your answer"; state=blocked; sound="request"
+  elif [[ -n "${4:-}" ]]; then
+    verdict+=" - ${4} question(s) waiting on you"; state=blocked; sound="request"
+  fi
+  herdr_view_ended "$dir" "$id $verdict" "$state"
   hcall notification show "fa $id $verdict" --body "$cmd" --sound "$sound" >/dev/null
   return 0
 }

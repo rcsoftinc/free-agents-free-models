@@ -87,6 +87,9 @@ Rules:
   Name them; do not paste them into the prompt. Each must be in the project
   already, or in "files" of a task listed in "deps". Leave it out when there is
   nothing to read.
+- Exact text in the GOAL - messages, names, formats, examples - goes into the
+  prompts that need it word for word, in the GOAL's language. Never reword,
+  shorten or translate it.
 - "files" lists every file the task creates or edits. Tasks that run at the same
   time MUST NOT share a file. Get this right; it is enforced.
 - "deps" names task ids that must finish first. Use it only for real dependencies.

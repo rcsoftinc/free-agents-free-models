@@ -145,10 +145,11 @@ hb "FA_LIVE_LOG='$V/log' HERDR_ENV=1 ; export HERDR_ENV; herdr_open_task again; 
 assert_eq "a task put back in the queue keeps its tab" "$(calls | grep -c '^tab create')" "1"
 hb "FA_LIVE_LOG='$V/log' HERDR_ENV=1 HERDR_STUB_FAIL=1; export HERDR_ENV HERDR_STUB_FAIL; FA_HERDR_VIEW='$V'; herdr_open_task nope; printf 'view=%s' \"\${FA_HERDR_VIEW:-none}\"" > "$PROJ/view.out"
 assert_eq "with no tab, a task's agent cannot relabel the plan's" "$(cat "$PROJ/view.out")" "view=none"
-for rc_case in "0:done" "5:waiting for a free lane" "2:FAILED rc=2"; do
+for rc_case in "0:done:idle" "5:waiting for a free lane:idle" "2:FAILED rc=2:idle" "7:asked a question - waiting on you:blocked"; do
+  rc_n="${rc_case%%:*}"; rc_rest="${rc_case#*:}"; rc_verdict="${rc_rest%:*}"; rc_state="${rc_rest##*:}"
   : > "$HERDR_STUB_LOG"
-  hb "HERDR_ENV=1; export HERDR_ENV; FA_HERDR_VIEW='$V/tasks/again'; herdr_task_ended ${rc_case%%:*}"
-  assert_contains "a task ending with ${rc_case%%:*} says so" "$(calls)" "--message again ${rc_case#*:} "
+  hb "HERDR_ENV=1; export HERDR_ENV; FA_HERDR_VIEW='$V/tasks/again'; herdr_task_ended ${rc_n}"
+  assert_contains "a task ending with ${rc_n} says so, ${rc_state}" "$(calls)" "--state ${rc_state} --message again ${rc_verdict} "
 done
 : > "$HERDR_STUB_LOG"
 printf 'wT:p_job\n' > "$V/herdr_pane"
@@ -184,6 +185,51 @@ assert_contains "  ...and its tasks' tabs" "$(calls)" "pane close wT:p_api"
 assert_not_contains "but never a running job's" "$(calls)" "pane close wT:p7"
 assert_true "  ...whose job is left alone" '[[ -d "$PROJ/.orch/jobs/$R" ]]'
 wait_rc "$R"
+
+# --- 8. a worker that asked waits on you: herdr's blocked, never FAILED ---------------
+# Before, a `fa run` whose worker asked ended "FAILED rc=7", and a plan that left
+# questions ended "done" with the done sound - both while the work waited on you.
+: > "$HERDR_STUB_LOG"
+out="$(opencode_STUB_MODE=ask kilo_STUB_MODE=ask hermes_STUB_MODE=ask \
+       in_herdr detach "$FA" run --detach -b b0:fp0 "will ask")"
+A="$(grep -oE 'job j[0-9]+' <<<"$out" | head -1 | cut -d' ' -f2)"
+wait_rc "$A"; wait_gone "$A"
+assert_eq "(the worker asked, so fa run exits 7)" "$(cat "$PROJ/.orch/jobs/$A/rc" 2>/dev/null)" "7"
+assert_contains "the sidebar says the run waits on you, in herdr's blocked state" \
+  "$(calls)" "pane report-agent --source fa --agent opencode --state blocked --message $A ASKED - waiting on your answer"
+assert_contains "  ...and its notification asks for attention" \
+  "$(calls)" "notification show fa $A ASKED - waiting on your answer --body .* --sound request"
+assert_not_contains "  ...never that it failed" "$(calls)" "FAILED"
+assert_contains "fa jobs lists it as ASKED" "$(detach "$FA" jobs)" "$A *ASKED"
+assert_contains "fa jobs --news too" "$(detach "$FA" jobs --news)" "ended: $A ASKED after"
+
+: > "$HERDR_STUB_LOG"
+jq -n '{tasks:[{id:"q", prompt:"decide ids", deps:[], files:[], category:"general"}]}' > "$PROJ/.orch/tasks.json"
+out="$(opencode_STUB_MODE=ask kilo_STUB_MODE=ask hermes_STUB_MODE=ask in_herdr detach "$FA" dispatch --detach)"
+D="$(grep -oE 'job j[0-9]+' <<<"$out" | head -1 | cut -d' ' -f2)"
+wait_rc "$D"; wait_gone "$D"
+assert_eq "(a plan that leaves a question is not a failure)" "$(cat "$PROJ/.orch/jobs/$D/rc" 2>/dev/null)" "0"
+assert_contains "the task's tab says it waits on you, blocked" \
+  "$(calls)" "pane report-agent --source fa --agent [a-z]* --state blocked --message q asked a question - waiting on you --seq [0-9]* wT:p_q"
+assert_contains "the plan's tab is blocked too, with how many questions" \
+  "$(calls)" "pane report-agent --source fa --agent fa --state blocked --message $D done - 1 question(s) waiting on you"
+assert_contains "  ...and its one notification asks for attention" \
+  "$(calls)" "notification show fa $D done - 1 question(s) waiting on you --body .* --sound request"
+
+detach "$FA" jobs --clean >/dev/null
+assert_true "--clean removes a job that asked, as it does a finished one" '[[ ! -d "$PROJ/.orch/jobs/$A" ]]'
+
+# What job_waiting reads, for what a whole run would not show cheaply.
+W="$PROJ/.orch/jobs/fakew"; mkdir -p "$W"
+echo 0 > "$W/rc"; printf '[orch] 3 question(s) waiting on you - answer each: ...\n' > "$W/log"
+assert_eq "a plan's questions are counted from its log" "$(hb "job_waiting '$W'")" "3"
+printf '[orch] all done\n' > "$W/log"
+assert_eq "  ...and a plan with none has nothing waiting" "$(hb "job_waiting '$W'")" ""
+echo 7 > "$W/rc"
+assert_eq "a run whose worker asked has one" "$(hb "job_waiting '$W'")" "1"
+rm -f "$W/rc"
+assert_eq "a job still running has none yet" "$(hb "job_waiting '$W'")" ""
+rm -rf "$W"
 
 end_suite
 final_report

@@ -52,6 +52,8 @@ Do ALL thinking in this one context. Output:
    - Executable by a subagent with NO other context: it can open the project's
      files, so name the ones it must read (`read` in the task graph) instead of
      pasting them
+   - The user's exact strings, error messages, formats and examples are quoted
+     verbatim, in their language, in a file the item names - never paraphrased
    - Small enough that one item won't overflow one subagent context
    - What holds for EVERY item (names, formats, choices made) goes once into the
      decision log, `.orch/decisions.md`, which every worker is given - not into

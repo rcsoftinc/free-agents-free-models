@@ -277,6 +277,10 @@ if [[ -f "$REPO/prompts/coordinator.md" ]]; then
   done
   assert_contains "the prompt has the coordinator check its jobs at every reply" \
     "$(cat "$REPO/prompts/coordinator.md")" "start of every reply:.*fa jobs --news"
+  assert_contains "the prompt has requirements reach workers verbatim" \
+    "$(cat "$REPO/prompts/coordinator.md")" "Requirements travel verbatim"
+  assert_contains "  ...never reworded or translated" \
+    "$(cat "$REPO/prompts/coordinator.md")" "never reworded, shortened or translated"
 fi
 
 # --- repo hygiene ------------------------------------------------------------

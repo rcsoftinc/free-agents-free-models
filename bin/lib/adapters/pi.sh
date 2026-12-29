@@ -9,7 +9,7 @@ PI_AUTH="${PI_AUTH:-$HOME/.pi/agent/auth.json}"
 
 FA_pi_BINARY="pi"
 FA_pi_METERED=0
-FA_pi_VERIFIED_VERSION="1.4.0"
+FA_pi_VERIFIED_VERSION="1.12.0"
 FA_pi_VERSION_BIN="pi"
 FA_pi_INSTALL_URL="https://pi.dev/install.sh"
 FA_pi_INSTALL_SHELL="sh"

@@ -8,6 +8,13 @@
 
 FA_cursor_BINARY="cursor-agent,cursor"
 FA_cursor_METERED=1
+# 2026-12-29: cursor-agent 2026.11.30 switched itself to the Grok CLI
+# ("grok 2.0.31 ... [unified]", recorded in ~/.cursor/grok-switch.json). Its
+# help no longer lists -f (invoke passes it), -p is now --single, and status
+# says "Not logged in" until `cursor-agent login` ("Sign in to Grok"). This
+# lane is out until the adapter is verified against it with a real, metered
+# call. The pin stays at the last cursor verified: doctor's "differs" is the
+# right warning.
 FA_cursor_VERIFIED_VERSION="2026.09.18"
 FA_cursor_VERSION_BIN="cursor-agent"
 FA_cursor_INSTALL_URL="https://cursor.com/install"

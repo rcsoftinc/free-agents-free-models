@@ -63,19 +63,20 @@ and fa runs the same without it, so `FA_AUTO_INSTALL=1` leaves it out unless
 `FA_INSTALL_HERDR=1` is set as well. It is never counted as a lane; `fa doctor`
 notes whether it is there.
 
-Known-good versions - each last verified by a real probe through that adapter's
-own invoke (the exact call real dispatch makes), on 2026-10-03. The pins live in
+Known-good versions - each verified by a real probe through that adapter's own
+invoke (the exact call real dispatch makes), and opencode, kilo and pi also by
+`test/e2e/real_clis.sh`, the real CLI against a scripted model. The pins live in
 each `bin/lib/adapters/<agent>.sh` as `FA_<agent>_VERIFIED_VERSION`:
 
 | Agent | Verified | Metered | Why it matters |
 |---|---|---|---|
-| opencode | 1.18.33 | | `--dir` contains it; `run -m provider/model`; the prompt goes on stdin (as an argument it is quoted) |
+| opencode | 1.19.5 (2026-12-29) | | `--dir` contains it; `run -m provider/model`; the prompt goes on stdin (as an argument it is quoted) |
 | kilo | 7.8.18 (2026-12-26) | | `--dir` contains it; needs `--auto` to act unattended; the prompt goes on stdin (as an argument it is quoted). 7.6.2 retried a 429 until fa's timeout, so its rate limits were never seen |
-| hermes | 0.21.3 | | `-z`/`-m` are TOP-LEVEL flags, not `chat` args; needs `--provider` for non-active providers |
-| copilot | 1.0.86 | yes | allowance-based: auto-included once a token is detected, tried last; `FA_METERED=0/1` forces off/on |
-| cursor | 2026.09.18 | yes | allowance-based: auto-included once a token is detected, tried last; `FA_METERED=0/1` forces off/on |
-| agy | 1.5.0 (2026-11-04) | yes | allowance-based (weekly rate limits): auto-included once a token is detected, tried last; `FA_METERED=0/1` forces off/on. `--add-dir` contains it, `--print` makes it non-interactive, and a real task needs `--dangerously-skip-permissions`: headless, it otherwise denies any command outside `settings.json`'s allow-list and exits 0; it updates itself, so expect `differs` between re-verifications |
-| pi | 1.4.0 (2026-11-04) | | has no `--add-dir`, so it is started in the workdir; `--print` makes it non-interactive |
+| hermes | 1.1.2 (2026-12-29) | | `-z`/`-m` are TOP-LEVEL flags, not `chat` args; needs `--provider` for non-active providers |
+| copilot | 1.0.129 (2026-12-29) | yes | allowance-based: auto-included once a token is detected, tried last; `FA_METERED=0/1` forces off/on |
+| cursor | 2026.09.18 | yes | allowance-based: auto-included once a token is detected, tried last; `FA_METERED=0/1` forces off/on. **Out since 2026-12-29:** `cursor-agent` switched itself to the Grok CLI (2.0.31), whose help no longer lists `-f` and which needs its own sign-in; the adapter is not yet verified against it |
+| agy | 1.6.5 (2026-12-29) | yes | allowance-based (weekly rate limits): auto-included once a token is detected, tried last; `FA_METERED=0/1` forces off/on. `--add-dir` contains it, `--print` makes it non-interactive, and a real task needs `--dangerously-skip-permissions`: headless, it otherwise denies any command outside `settings.json`'s allow-list and exits 0; it updates itself, so expect `differs` between re-verifications |
+| pi | 1.12.0 (2026-12-29) | | has no `--add-dir`, so it is started in the workdir; `--print` makes it non-interactive |
 
 `fa doctor` warns if a version differs. These CLIs have already changed invocation
 shape once during this project (`hermes chat -m X -z P` was a usage error), and a

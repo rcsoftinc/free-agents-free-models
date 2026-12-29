@@ -16,7 +16,7 @@ HERMES_ENV="${HERMES_ENV:-$HOME/.hermes/.env}"
 
 FA_hermes_BINARY="hermes"
 FA_hermes_METERED=0
-FA_hermes_VERIFIED_VERSION="0.21.3"
+FA_hermes_VERIFIED_VERSION="1.1.2"
 FA_hermes_VERSION_BIN="hermes"
 FA_hermes_INSTALL_URL="https://hermes-agent.nousresearch.com/install.sh"
 FA_hermes_BIN_DIR=".local/bin"

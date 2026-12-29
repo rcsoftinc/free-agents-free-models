@@ -14,7 +14,7 @@
 
 FA_agy_BINARY="agy"
 FA_agy_METERED=1
-FA_agy_VERIFIED_VERSION="1.5.0"
+FA_agy_VERIFIED_VERSION="1.6.5"
 FA_agy_VERSION_BIN="agy"
 FA_agy_INSTALL_URL="https://antigravity.google/cli/install.sh"
 FA_agy_BIN_DIR=".local/bin"

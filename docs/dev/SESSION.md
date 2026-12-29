@@ -2518,3 +2518,27 @@ the same for kilo, `strip_ansi` removed from retry_after_secs (5460s, not fa's
 600s), and kilo 7.6.2 on PATH (the rate limit came back from fa's timeout,
 180s). The classify self-test has the red-first line and a coloured window
 that must still count.
+
+## Pins brought up to what runs, and cursor became Grok (2026-12-29)
+
+The user signed in every agent that had been logged off and updated the CLIs.
+`fa refresh` then built 8 lanes (5 free, 3 metered; doctor had counted 6
+before it): kilo:anon answers again, and only opencode's own copy of the kilo
+key (`kilo:88df938a80b8`) is still refused - a separate credential from the
+kilo CLI's, signed in through `opencode auth login`.
+
+Pins raised to the versions installed, each verified the way SETUP.md asks:
+opencode 1.19.5 and pi 1.12.0 by `test/e2e/real_clis.sh` (57/57) and a probe;
+hermes 1.1.2 (flags `-z`, `-m`, `--provider`, `--in`, `--yolo` all still there),
+agy 1.6.5 and copilot 1.0.129 by a probe through their own invoke. The copilot,
+agy and pi stubs report the new versions.
+
+**cursor is out.** At 16:40:32 UTC, while that refresh ran, `cursor-agent`
+2026.11.30 switched itself to the Grok CLI (`grok 2.0.31 ... [unified]`,
+recorded in ~/.cursor/grok-switch.json, its home in ~/.grok). The registry
+still holds the cursor account, probed ok; `cursor-agent status` now says "Not
+logged in", so doctor calls the registry stale (`cursor:anon` is new to it).
+The new CLI's help no longer lists `-f`, which cursor_invoke passes, `-p` is
+now `--single`, and its sign-in is "Sign in to Grok". Its pin stays at
+2026.09.18 so doctor keeps saying `differs`. Verifying the adapter against it
+needs a sign-in and a real metered call: the user's decision.

@@ -33,7 +33,7 @@ done
 # pi --version
 for a in "$@"; do
   if [[ "$a" == "--version" ]]; then
-    printf '1.4.0\n'
+    printf '1.12.0\n'
     exit 0
   fi
 done

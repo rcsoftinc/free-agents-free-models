@@ -16,7 +16,7 @@ OPENCODE_AUTH="${OPENCODE_AUTH:-$HOME/.local/share/opencode/auth.json}"
 
 FA_opencode_BINARY="opencode"
 FA_opencode_METERED=0
-FA_opencode_VERIFIED_VERSION="1.18.33"
+FA_opencode_VERIFIED_VERSION="1.19.5"
 FA_opencode_VERSION_BIN="opencode"
 FA_opencode_INSTALL_URL="https://opencode.ai/install"
 FA_opencode_BIN_DIR=".opencode/bin"
